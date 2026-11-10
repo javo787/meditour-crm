@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AutosaveQueue, type AutosaveState, type SaveOutcome } from "@/lib/plans/autosave";
+import type { PlanFixOutcome } from "@/lib/plans/fix-shared";
 import { amountNumbers, clinicLabel, sortRowsByAmount } from "@/lib/plans/format";
 import {
   MAX,
@@ -37,6 +38,7 @@ import {
   revealSection,
 } from "./fields";
 import { PdfPreview } from "./pdf-preview";
+import { FixResultNotice } from "./fix-result";
 import { ReviewDialog, type ReviewConfirmations } from "./review-dialog";
 import { WarningsPanel } from "./warnings-panel";
 
@@ -57,7 +59,7 @@ interface EditPayload {
 }
 
 // Тело ответа API: при успехе plan, при ошибке error и code.
-interface ApiBody {
+interface ApiBody extends Partial<PlanFixOutcome> {
   plan?: TreatmentPlan;
   error?: string;
   code?: string;
@@ -179,7 +181,10 @@ function PlanWorkspace({ planId }: { planId: string }) {
   const [saveState, setSaveState] = useState<AutosaveState>({ status: "idle" });
   const [conflictNotice, setConflictNotice] = useState(false); // конфликт, найденный при «Проверено»
   const [actionError, setActionError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"generate" | "manual" | "delete" | null>(null);
+  const [busy, setBusy] = useState<"generate" | "manual" | "delete" | "fix" | null>(null);
+  // «Исправить»: ключ исправляемого предупреждения (для подсветки) и итог последнего исправления.
+  const [fixing, setFixing] = useState<string | null>(null);
+  const [fixResult, setFixResult] = useState<{ outcome: PlanFixOutcome; previous: PlanContent; after?: PlanContent } | null>(null);
   const [tab, setTab] = useState<"editor" | "pdf">("editor"); // на узком экране: редактор или PDF
   const [sourceOpen, setSourceOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -388,6 +393,54 @@ function PlanWorkspace({ planId }: { planId: string }) {
     setReviewError(result ? (result.data?.error ?? GENERIC_TEXT) : NETWORK_TEXT);
   }
 
+  // «Исправить» в панели «Нужно проверить»: сначала сохраняем правки, затем ИИ исправляет выбранное; сервер
+  // сам проверяет результат и сохраняет его. Прежнее содержимое держим у себя — для «Отменить исправление».
+  async function fixWarnings(targets: PlanWarning[], key: string) {
+    const queue = queueRef.current;
+    if (!docRef.current?.content || !queue || busy !== null) return;
+    setActionError(null);
+    setFixResult(null);
+    setBusy("fix");
+    setFixing(key);
+    const finish = (error?: string) => {
+      setBusy(null);
+      setFixing(null);
+      if (error) setActionError(error);
+    };
+    if (!(await settleSaves())) return finish(SAVE_FIRST_TEXT);
+
+    const previous = docRef.current.content;
+    const result = await sendJson(`/api/plans/${encodeURIComponent(planId)}/fix`, "POST", {
+      version: queue.version,
+      warnings: targets.map(({ code, level, message, path }) => ({ code, level, message, ...(path ? { path } : {}) })),
+    });
+    if (!result) return finish(NETWORK_TEXT);
+
+    const { status, data } = result;
+    if (status === 200 && data?.plan && data.changes && data.unresolved) {
+      const outcome: PlanFixOutcome = {
+        changes: data.changes,
+        unresolved: data.unresolved,
+        resolved: data.resolved ?? 0,
+        remaining: data.remaining ?? 0,
+      };
+      // Что-то исправлено — берём сохранённый сервером план целиком; нечего исправлять — план остаётся как есть.
+      if (outcome.changes.length > 0) adopt(data.plan);
+      setFixResult({ outcome, previous, after: outcome.changes.length > 0 ? data.plan.content : undefined });
+      return finish();
+    }
+    if (data?.code === "conflict") setConflictNotice(true);
+    if (data?.code === "generating") void syncGeneration();
+    finish(data?.error ?? GENERIC_TEXT);
+  }
+
+  // Возвращает содержимое, каким оно было до исправления; сохранится обычным автосохранением.
+  function undoFix() {
+    if (!fixResult) return;
+    commitEdit({ content: fixResult.previous });
+    setFixResult(null);
+  }
+
   async function reloadFromServer() {
     if (hasUnsaved(saveStateRef.current) && !window.confirm("Несохранённые правки в этом окне будут потеряны. Обновить план?")) {
       return;
@@ -464,7 +517,7 @@ function PlanWorkspace({ planId }: { planId: string }) {
       : {
           content,
           options: doc.options,
-          locked: generating,
+          locked: generating || busy === "fix",
           warnings: doc.warnings,
           setContent: (next) => commitEdit({ content: next }),
           setOptions: (next) => commitEdit({ options: next }),
@@ -585,7 +638,21 @@ function PlanWorkspace({ planId }: { planId: string }) {
             {actionError}
           </p>
         ) : null}
-        <WarningsPanel warnings={doc.warnings} onJump={jumpToSection} />
+        {fixResult ? (
+          <FixResultNotice
+            outcome={fixResult.outcome}
+            canUndo={fixResult.after !== undefined && doc.content === fixResult.after}
+            onUndo={undoFix}
+            onClose={() => setFixResult(null)}
+          />
+        ) : null}
+        <WarningsPanel
+          warnings={doc.warnings}
+          onJump={jumpToSection}
+          onFix={(targets, key) => void fixWarnings(targets, key)}
+          fixing={fixing}
+          fixDisabled={generating || busy !== null || conflict}
+        />
       </section>
 
       <div role="tablist" aria-label="Режим просмотра" className="grid grid-cols-2 gap-2 lg:hidden">
