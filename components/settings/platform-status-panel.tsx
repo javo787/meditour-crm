@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Activity, AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, Loader2, RefreshCw, Send } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { ru } from "date-fns/locale";
 
@@ -20,6 +20,16 @@ interface StatusResponse {
 
 /** Сколько часов без сигналов от WhatsApp считается «давно». */
 const STALE_AFTER_HOURS = 3;
+
+/** Номер, на который уходит проверочное сообщение (зашит на сервере, здесь — только для показа). */
+const TEST_PHONE_LABEL = "+992016960100";
+
+type SendOutcome =
+  | { kind: "sent"; requestId: string }
+  | { kind: "not-configured" }
+  | { kind: "not-on-whatsapp" }
+  | { kind: "failed"; requestId: string | null }
+  | { kind: "network" };
 
 function ago(iso: string | null, empty: string): string {
   return iso ? formatDistanceToNow(new Date(iso), { addSuffix: true, locale: ru }) : empty;
@@ -129,6 +139,28 @@ export function PlatformStatusPanel() {
     check();
   }, [check]);
 
+  const [sending, setSending] = useState(false);
+  const [sendOutcome, setSendOutcome] = useState<SendOutcome | null>(null);
+
+  async function sendTest() {
+    setSending(true);
+    setSendOutcome(null);
+    try {
+      const res = await fetch("/api/settings/whatsapp-test", { method: "POST" });
+      const data = await res.json().catch(() => null);
+      const requestId = typeof data?.requestId === "string" ? data.requestId : null;
+      if (!res.ok || !data) setSendOutcome({ kind: "network" });
+      else if (data.ok) setSendOutcome({ kind: "sent", requestId: requestId ?? "" });
+      else if (data.reason === "not-configured") setSendOutcome({ kind: "not-configured" });
+      else if (data.reason === "not-on-whatsapp") setSendOutcome({ kind: "not-on-whatsapp" });
+      else setSendOutcome({ kind: "failed", requestId });
+    } catch {
+      setSendOutcome({ kind: "network" });
+    } finally {
+      setSending(false);
+    }
+  }
+
   const result = status ? evaluate(status) : null;
 
   return (
@@ -222,6 +254,54 @@ export function PlatformStatusPanel() {
           />
         </div>
       )}
+
+      <div className="flex flex-col gap-2.5 border-t pt-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium">Проверка отправки</div>
+            <div className="text-xs text-muted-foreground">
+              Отправит тестовое сообщение в WhatsApp на {TEST_PHONE_LABEL}
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={sendTest}
+            disabled={sending}
+            className="shrink-0 gap-1.5"
+          >
+            {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            Отправить
+          </Button>
+        </div>
+
+        {sendOutcome?.kind === "sent" && (
+          <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">
+            Отправлено. Проверьте WhatsApp на {TEST_PHONE_LABEL}: если сообщение пришло, отправка работает.
+          </p>
+        )}
+        {sendOutcome?.kind === "not-configured" && (
+          <p role="alert" className="text-sm text-destructive">
+            Отправка не настроена: проверьте настройки подключения WhatsApp на сервере.
+          </p>
+        )}
+        {sendOutcome?.kind === "not-on-whatsapp" && (
+          <p role="alert" className="text-sm text-destructive">
+            Подключение отвечает, но этого номера нет в WhatsApp. Проверьте номер.
+          </p>
+        )}
+        {sendOutcome?.kind === "failed" && (
+          <p role="alert" className="text-sm text-destructive">
+            Не удалось отправить.
+            {sendOutcome.requestId ? ` Подробности в логах сервера, код: ${sendOutcome.requestId}.` : ""}
+          </p>
+        )}
+        {sendOutcome?.kind === "network" && (
+          <p role="alert" className="text-sm text-destructive">
+            Не удалось связаться с сервером. Попробуйте ещё раз.
+          </p>
+        )}
+      </div>
     </SettingsCard>
   );
 }
