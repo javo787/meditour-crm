@@ -582,14 +582,15 @@ def instance_gone(api, name):
 
 
 def purge_instance(cfg, api, name, restart_ok, dry_run):
-    """True — инстанса больше нет (или не было)."""
+    """(инстанса больше нет — или не было, перезапускался ли контейнер)."""
+    restarted = False
     gone = instance_gone(api, name)
     if gone is None:
         log("не удалось получить список инстансов — проверь EVO_URL и EVO_APIKEY")
-        return False
+        return False, restarted
     if gone:
         log("инстанса «%s» нет — удалять нечего", name)
-        return True
+        return True, restarted
     _reach, live = live_state(api, name)
     log("удаляю «%s» (сейчас: %s)", name, live or "не в памяти")
     path = "/instance/delete/%s" % quote(name, safe="")
@@ -606,12 +607,13 @@ def purge_instance(cfg, api, name, restart_ok, dry_run):
             log("что можно сделать: (1) на телефоне WhatsApp → Связанные устройства → разлогинить лишнее "
                 "устройство и повторить; (2) повторить с --restart-ok — я перезапущу контейнер "
                 "(~1 минута простоя ВСЕХ инстансов, сессии вернутся сами)")
-            return False
+            return False, restarted
         if not docker_restart(cfg, dry_run):
-            return False
+            return False, restarted
+        restarted = not dry_run
         if not wait_api(api):
             log("API не поднялся за 2 минуты после рестарта")
-            return False
+            return False, restarted
         for i in range(DELETE_TRIES):
             ok, err = attempt()
             if ok:
@@ -620,18 +622,34 @@ def purge_instance(cfg, api, name, restart_ok, dry_run):
             sleep(DELETE_SLEEP)
         else:
             log("удалить не удалось. Следующий шаг — разлогинить устройство на телефоне и повторить purge")
-            return False
+            return False, restarted
 
     if dry_run:
         log("[dry-run] удаление «%s» было бы выполнено", name)
-        return True
+        return True, restarted
     for _ in range(GONE_TRIES):
         if instance_gone(api, name):
             log("«%s» удалён", name)
-            return True
+            return True, restarted
         sleep(GONE_SLEEP)
     log("API принял удаление, но запись ещё в списке — проверь status через минуту")
-    return False
+    return False, restarted
+
+
+def restore_working_instance(cfg, api):
+    """После рестарта контейнера: дождаться рабочего инстанса и вернуть ему вебхук, если он сбросился.
+    Иначе CRM молчала бы до следующего тика сторожа (а если сторож не установлен — совсем)."""
+    if instance_gone(api, cfg.instance) is not False:
+        return  # рабочего инстанса в списке нет — восстанавливать нечего
+    log("контейнер перезапускался — проверяю рабочий инстанс «%s»", cfg.instance)
+    if not wait_state(api, cfg.instance):
+        log("⚠ «%s» не вернулся в open за 2 минуты — посмотри status", cfg.instance)
+        return
+    result = ensure_webhook(cfg, api, cfg.instance)
+    if result == "fixed":
+        log("вебхук «%s» после рестарта был сброшен — восстановлен", cfg.instance)
+    elif result == "failed":
+        log("⚠ вебхук «%s» восстановить не удалось — запусти: guard.py webhook", cfg.instance)
 
 
 def cmd_purge(cfg, api, args):
@@ -644,7 +662,10 @@ def cmd_purge(cfg, api, args):
     if not args.yes and not args.dry_run:
         log("будет удалён инстанс «%s» со всей его историей в Evolution (в CRM история остаётся). Добавь --yes", args.name)
         return 2
-    return 0 if purge_instance(cfg, api, args.name, args.restart_ok, args.dry_run) else 1
+    ok, restarted = purge_instance(cfg, api, args.name, args.restart_ok, args.dry_run)
+    if restarted and not args.dry_run:
+        restore_working_instance(cfg, api)
+    return 0 if ok else 1
 
 
 def pairing_code_from(data):
@@ -678,7 +699,8 @@ def cmd_rebuild(cfg, api, args):
         log("CRM не сможет отвечать пациентам, пока вы не введёте код привязки. Лучше делать в тихое время. Добавь --yes")
         return 2
 
-    if not purge_instance(cfg, api, cfg.instance, args.restart_ok, dry):
+    removed, _restarted = purge_instance(cfg, api, cfg.instance, args.restart_ok, dry)
+    if not removed:
         return 1
 
     body = {

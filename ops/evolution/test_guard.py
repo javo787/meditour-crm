@@ -538,6 +538,19 @@ class PurgeTests(Base):
         self.assertNotIn("MediturV2", FAKE.instances)
         self.assertIn("MediturV3", FAKE.instances, "соседний инстанс не трогаем")
 
+    def test_after_restart_the_working_instance_gets_its_webhook_back(self):
+        FAKE.add("MediturV2")
+        FAKE.add("MediturV3")
+        FAKE.dead.add("MediturV2")
+        FAKE.webhooks["MediturV3"] = good_webhook()
+        self.write_env(EVO_INSTANCE="MediturV3")
+        code, out = self.run_cmd("purge", "MediturV2", "--yes", "--restart-ok")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.docker_calls, [["docker", "restart", "evolution_api"]])
+        # рестарт стёр вебхук рабочего инстанса (как в сообщениях об ошибках) — purge обязан его вернуть
+        self.assertEqual(FAKE.webhooks["MediturV3"]["url"], WEBHOOK_URL)
+        self.assertIn("восстановлен", out)
+
     def test_retries_delete_while_revived_session_is_still_connecting(self):
         FAKE.restart_delete_failures = 2
         FAKE.add("MediturV2")
