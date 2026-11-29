@@ -1,0 +1,17 @@
+[Unit]
+Description=Evolution API guard (одна проверка)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Настройки читает сам скрипт из /etc/evolution-guard.env
+ExecStart=/usr/bin/python3 /opt/evolution-guard/guard.py check
+# Каталог состояния /var/lib/evolution-guard создаётся автоматически
+StateDirectory=evolution-guard
+# Код 1 = «обнаружена проблема / что-то сделано» — это штатно, не сбой юнита (2 и 3 — сбой: ошибка настроек, нет записи состояния)
+SuccessExitStatus=1
+# Рестарт контейнера с ожиданием занимает до ~4 минут
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes
