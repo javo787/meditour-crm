@@ -206,7 +206,9 @@ Service worker **ничего не кэширует**, кроме страниц
   `{ number, text }` (без `textMessage`/`options`, которые встречаются в
   старых примерах и ломают запрос на текущих версиях). Вебхук в Evolution
   укажите на `POST https://meditur.onrender.com/api/whatsapp-webhook`,
-  событие `MESSAGES_UPSERT`.
+  событие `MESSAGES_UPSERT`. Эксплуатация шлюза на отдельной машине (сторож,
+  замена зависшего инстанса, удаление «неудаляемых») — в
+  [`ops/evolution/README.md`](ops/evolution/README.md).
 - **Ответ бота: паузы, письмо, звонок.**
   - Пузыри одного ответа уходят по очереди: паузу (время «печатает…» +
     1–2 сек) выдерживает сам сервер (`interBubblePauseMs` в
