@@ -1,0 +1,17 @@
+[Unit]
+Description=Evolution: отправка журнала на сайт (одна отправка)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Настройки читает сам скрипт из /etc/evolution-guard.env
+ExecStart=/usr/bin/python3 /opt/evolution-guard/guard.py ship-logs
+# Курсор (до куда журнал уже отправлен) лежит рядом с состоянием сторожа: /var/lib/evolution-guard/logs-cursor.json
+StateDirectory=evolution-guard
+# 1 = сайт временно недоступен: повторим при следующем запуске — это не сбой юнита.
+# 2 (ошибка настроек, ключ не подошёл) и 3 (курсор не записывается) — сбой, виден в systemctl status.
+SuccessExitStatus=1
+TimeoutStartSec=4min
+NoNewPrivileges=yes
+PrivateTmp=yes
