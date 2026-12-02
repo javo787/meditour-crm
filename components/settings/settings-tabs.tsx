@@ -1,21 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Activity, FlaskConical, HardDrive, Users, type LucideIcon } from "lucide-react";
+import { Activity, FlaskConical, HardDrive, ScrollText, Users, type LucideIcon } from "lucide-react";
 
 import { AiTestPanel } from "@/components/settings/ai-test-panel";
+import { LogsPanel } from "@/components/settings/logs-panel";
 import { PlatformStatusPanel } from "@/components/settings/platform-status-panel";
 import { StoragePanel } from "@/components/settings/storage-panel";
 import { TelegramPanel } from "@/components/settings/telegram-panel";
 import { TeamPanel } from "@/components/settings/team-panel";
 import { cn } from "@/lib/utils";
 
-type TabId = "team" | "system" | "storage" | "ai-test";
+type TabId = "team" | "system" | "storage" | "logs" | "ai-test";
 
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: "team", label: "Команда", icon: Users },
   { id: "system", label: "Система", icon: Activity },
   { id: "storage", label: "Хранилище", icon: HardDrive },
+  { id: "logs", label: "Журналы", icon: ScrollText },
   { id: "ai-test", label: "Тест ИИ", icon: FlaskConical },
 ];
 
@@ -28,6 +30,7 @@ const PANELS: Record<TabId, () => JSX.Element> = {
     </div>
   ),
   storage: () => <StoragePanel />,
+  logs: () => <LogsPanel />,
   "ai-test": () => <AiTestPanel />,
 };
 
@@ -37,6 +40,7 @@ export function SettingsTabs() {
     team: null,
     system: null,
     storage: null,
+    logs: null,
     "ai-test": null,
   });
 
@@ -47,6 +51,12 @@ export function SettingsTabs() {
     const found = TABS.find((t) => t.id === hash);
     if (found) setActive(found.id);
   }, []);
+
+  // На узком экране полоса вкладок прокручивается вбок: активная («Журналы» по ссылке #logs)
+  // не должна оставаться за краем. У jsdom метода нет — отсюда `?.`.
+  useEffect(() => {
+    tabRefs.current[active]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active]);
 
   function select(id: TabId, focus = false) {
     setActive(id);
