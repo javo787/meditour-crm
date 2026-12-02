@@ -1,0 +1,12 @@
+[Unit]
+Description=Отправка журнала Evolution на сайт раз в минуту
+
+[Timer]
+OnBootSec=2min
+# Раз в минуту сайт всё время «на ногах» (бесплатный сервер не засыпает). Хочешь, чтобы мог засыпать, —
+# поставь 20min и больше (см. README → «Журналы на сайте»).
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

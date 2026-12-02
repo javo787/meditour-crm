@@ -25,6 +25,11 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+try:
+    import fcntl
+except ImportError:  # не POSIX
+    fcntl = None
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import guard  # noqa: E402
 
@@ -64,6 +69,8 @@ class Fake:
         self.telegram = []
         self.created = None
         self.wipe_webhooks_on_restart = True
+        self.ingest_posts = []          # что прислал ship-logs: {"auth", "agent", "body"}
+        self.ingest_script = []         # ответы приёмника по очереди [(код, тело)]; пусто — всегда успех
 
     def add(self, name, live="open", number=NUMBER, token="TOK", contacts=0, messages=0, status=None, reason=None):
         self.instances[name] = {
@@ -133,6 +140,14 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length)) if length else None
         f.calls.append((method, path, body))
+        if path == "/api/logs-ingest" and method == "POST":  # приём журнала на сайте: своя авторизация, не apikey
+            f.ingest_posts.append({"auth": self.headers.get("Authorization"), "agent": self.headers.get("User-Agent"),
+                                   "body": body})
+            if f.ingest_script:
+                status, obj = f.ingest_script.pop(0)
+                return self.reply(status, obj)
+            lines = (body or {}).get("lines") or []
+            return self.reply(200, {"ok": True, "accepted": len(lines), "rejected": 0})
         if path.startswith("/bot"):
             f.telegram.append(body)
             return self.reply(200, {"ok": True})
@@ -648,6 +663,695 @@ class MillisecondTests(Base):
                                     "messageTimestamp": int((T0 - 3600) * 1000)}]
         api = guard.Api(guard.Config({"EVO_URL": self.base_url, "EVO_APIKEY": GLOBAL_KEY}))
         self.assertAlmostEqual(guard.last_inbound_ts(api, "Meditur"), T0 - 3600, delta=1)
+
+
+
+# ───────────────────────────── отправка журнала на сайт (ship-logs) ─────────────────────────────
+
+INGEST_SECRET = "ingest-secret-0123456789abcdef"
+SHIP_T = datetime(2026, 11, 30, 10, 5, tzinfo=timezone.utc).timestamp()  # 10:05:00 UTC
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
+def at(clock):
+    """'03:10.5' → время 30.11.2026 10:03:10.5 UTC в наносекундах."""
+    sec, _, frac = clock.partition(".")
+    minute, second = (int(x) for x in sec.split(":"))
+    whole = int(datetime(2026, 11, 30, 10, minute, second, tzinfo=timezone.utc).timestamp())
+    return whole * 10 ** 9 + int((frac or "0").ljust(9, "0"))
+
+
+def dline(clock, text):
+    """Строка вывода `docker logs --timestamps`."""
+    sec, _, frac = clock.partition(".")
+    return "2026-11-30T10:%s.%sZ %s" % (sec, (frac or "0").ljust(9, "0"), text)
+
+
+def evo(level, ctx, text, typeof="string"):
+    """Строка журнала Evolution без цвета (формат сверен с исходником 2.3.7, см. fixtures/)."""
+    return "[Evolution API] [Meditur] 1 - Mon Nov 30 2026 10:00:00   %s  [%s] [%s] %s" % (level, ctx, typeof, text)
+
+
+def jline(clock, msg, unit="evolution-guard.service", priority="6", **extra):
+    """Строка вывода `journalctl -o json`."""
+    rec = {"__REALTIME_TIMESTAMP": str(at(clock) // 1000), "MESSAGE": msg, "PRIORITY": priority}
+    if unit:
+        rec["_SYSTEMD_UNIT"] = unit
+    rec.update(extra)
+    return json.dumps(rec, ensure_ascii=False)
+
+
+def ev_json(clock, action, code=None):
+    """Строка вывода `docker events --format '{{json .}}'`."""
+    ns = at(clock)
+    attrs = {"name": "evolution_api"}
+    if code is not None:
+        attrs["exitCode"] = str(code)
+    return json.dumps({"status": action, "Type": "container", "Action": action, "scope": "local",
+                       "Actor": {"ID": "abc", "Attributes": attrs}, "time": ns // 10 ** 9, "timeNano": ns})
+
+
+def tail_word(line):
+    return line["m"].split()[-1]
+
+
+class ShipBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.T = SHIP_T
+        self.cursor_file = os.path.join(os.path.dirname(self.state_file), "logs-cursor.json")
+        self.set_env(LOG_INGEST_URL=self.base_url + "/api/logs-ingest", LOG_INGEST_SECRET=INGEST_SECRET,
+                     LOG_SHIP_HOST="evo-vm", LOG_SHIP_MEM_MINUTES="0", LOG_CURSOR_FILE=self.cursor_file)
+        self.cmds = []
+        self.out = {"docker logs": "", "docker events": "", "docker stats": "400MiB / 969MiB",
+                    "journalctl": "", "journalctl -k": ""}
+        self.broken = set()
+        patcher = mock.patch.object(guard.subprocess, "run", side_effect=self.ship_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def set_env(self, **kv):
+        self.env.update(kv)
+        self.write_env()
+
+    def ship_run(self, args, **kwargs):
+        self.cmds.append((list(args), kwargs))
+        if args[:2] == ["docker", "logs"]:
+            key = "docker logs"
+        elif args[:2] == ["docker", "events"]:
+            key = "docker events"
+        elif args[:2] == ["docker", "stats"]:
+            key = "docker stats"
+        elif args[0] == "journalctl":
+            key = "journalctl -k" if "-k" in args else "journalctl"
+        else:
+            return self.fake_run(args, **kwargs)
+        if key in self.broken:
+            return subprocess.CompletedProcess(args, 1, "Error: %s сломан\n" % key, None)
+        return subprocess.CompletedProcess(args, 0, self.out[key], None)
+
+    def ship(self, *extra):
+        return self.run_cmd(*(list(extra) + ["ship-logs"]))
+
+    def command(self, key, nth=0):
+        found = [a for a, _kw in self.cmds if (" ".join(a[:2]) == key or (key == "journalctl" and a[0] == key and "-k" not in a))]
+        return found[nth]
+
+    def posted(self):
+        return [line for post in FAKE.ingest_posts for line in post["body"]["lines"]]
+
+    def cursor(self):
+        with open(self.cursor_file, encoding="utf-8") as f:
+            return json.load(f)
+
+    def fixture_lines(self, mode, minute=3):
+        with open(os.path.join(FIXTURES, "evolution-logger-2.3.7.json"), encoding="utf-8") as f:
+            lines = json.load(f)[mode]
+        return [dline("%02d:%02d" % (minute, 10 + i), line) for i, line in enumerate(lines)]
+
+
+class ShipDeliveryTests(ShipBase):
+    def test_first_run_sends_new_lines_with_key_and_saves_the_cursor(self):
+        self.out["docker logs"] = "\n".join([
+            dline("03:10.123456789", evo("INFO", "Boot", "Phone number: 992000000000")),
+            dline("03:11", evo("WARN", "Conn", "Connection state: close")),
+            dline("03:12", evo("ERROR", "Webhook", "boom")),
+        ])
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(FAKE.ingest_posts), 1)
+        post = FAKE.ingest_posts[0]
+        self.assertEqual(post["auth"], "Bearer " + INGEST_SECRET)
+        self.assertEqual(post["agent"], "evolution-guard/ship-logs")
+        self.assertEqual(post["body"]["host"], "evo-vm")
+        self.assertNotIn("dropped", post["body"])
+        self.assertEqual([(l["s"], l["l"], l["t"]) for l in post["body"]["lines"]], [
+            ("gateway", "info", "2026-11-30T10:03:10.123456789Z"),
+            ("gateway", "warn", "2026-11-30T10:03:11.000000000Z"),
+            ("gateway", "error", "2026-11-30T10:03:12.000000000Z"),
+        ])
+        self.assertIn("Connection state: close", post["body"]["lines"][1]["m"])
+        self.assertEqual(self.cursor()["streams"]["docker"]["ns"], at("03:12"))
+        self.assertIn("отправлено строк: 3", out)
+
+    def test_first_run_asks_for_fifteen_minutes_then_continues_from_the_cursor(self):
+        self.out["docker logs"] = dline("03:10.5", evo("INFO", "A", "x"))
+        self.ship()
+        first = self.command("docker logs", 0)
+        self.assertEqual(first[first.index("--since") + 1], "15m")
+        self.assertEqual(first[-1], "evolution_api")
+        self.assertEqual(first[:3], ["docker", "logs", "--timestamps"])
+        self.ship()
+        second = self.command("docker logs", 1)
+        self.assertEqual(second[second.index("--since") + 1], "2026-11-30T10:03:10.500000000Z")
+
+    def test_external_commands_are_read_as_utf8_with_replacement_and_a_timeout(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "x"))
+        self.ship()
+        for _args, kwargs in self.cmds:
+            self.assertEqual(kwargs.get("encoding"), "utf-8")
+            self.assertEqual(kwargs.get("errors"), "replace")
+            self.assertTrue(kwargs.get("timeout"))
+
+    def test_nothing_new_means_no_request_and_no_output(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "one"))
+        self.ship()
+        code, out = self.ship()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(FAKE.ingest_posts), 1)
+        self.assertEqual(out.strip(), "")
+
+    def test_only_lines_after_the_cursor_are_sent(self):
+        a = dline("03:10", evo("INFO", "A", "one"))
+        b = dline("03:20", evo("INFO", "A", "two"))
+        self.out["docker logs"] = a
+        self.ship()
+        self.out["docker logs"] = a + "\n" + b  # окно docker начинается с самой курсорной строки — она придёт снова
+        self.ship()
+        self.assertEqual([tail_word(l) for l in self.posted()], ["one", "two"])
+
+    def test_failed_delivery_keeps_the_cursor_and_the_next_run_resends(self):
+        self.out["docker logs"] = "\n".join([dline("03:10", evo("INFO", "A", "one")), dline("03:11", evo("INFO", "A", "two"))])
+        FAKE.ingest_script = [(502, "Bad Gateway")]
+        code, out = self.ship()
+        self.assertEqual(code, 1, out)
+        self.assertIn("журнал не отправлен", out)
+        self.assertEqual(self.cursor()["streams"]["docker"]["ns"], 0)
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([tail_word(l) for l in FAKE.ingest_posts[-1]["body"]["lines"]], ["one", "two"])
+        self.assertEqual(self.cursor()["streams"]["docker"]["ns"], at("03:11"))
+
+    def test_permanent_errors_are_reported_as_problems_to_fix(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "x"))
+        cases = [((401, {"error": "unauthorized"}), "LOG_INGEST_SECRET"),
+                 ((503, {"error": "disabled"}), "приём журнала выключен"),
+                 ((404, "Not Found"), "LOG_INGEST_URL"),
+                 ((403, "error code: 1010"), "доступ запрещён"),
+                 ((413, {"error": "too_large"}), "отклонил")]
+        for reply, text in cases:
+            FAKE.ingest_script = [reply]
+            code, out = self.ship()
+            self.assertEqual(code, 2, (reply, out))
+            self.assertIn(text, out)
+            self.assertEqual(self.cursor()["streams"]["docker"]["ns"], 0)
+
+    def test_temporary_errors_are_retried_later(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "x"))
+        for reply in [(503, "Service Unavailable"), (503, {"error": "other"}), (429, {}),
+                      (500, {"error": "storage_failed"}), (200, "<html>waking up</html>"), (200, {"ok": False})]:
+            FAKE.ingest_script = [reply]
+            code, out = self.ship()
+            self.assertEqual(code, 1, (reply, out))
+        self.assertEqual(self.cursor()["streams"]["docker"]["ns"], 0)
+
+    def test_unreachable_site_is_a_temporary_error(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "x"))
+        self.set_env(LOG_INGEST_URL="http://127.0.0.1:1/api/logs-ingest")
+        code, out = self.ship()
+        self.assertEqual(code, 1, out)
+        self.assertIn("сайт недоступен", out)
+
+    def test_chunks_are_acknowledged_one_by_one(self):
+        self.out["docker logs"] = "\n".join(dline("03:%02d" % i, evo("INFO", "A", "line%d" % i)) for i in range(10, 15))
+        self.set_env(LOG_SHIP_CHUNK_LINES="2")
+        FAKE.ingest_script = [(200, {"ok": True}), (500, {"error": "storage_failed"})]
+        code, _out = self.ship()
+        self.assertEqual(code, 1)
+        self.assertEqual([len(p["body"]["lines"]) for p in FAKE.ingest_posts], [2, 2])
+        self.assertEqual(self.cursor()["streams"]["docker"]["ns"], at("03:11"))  # подтверждена только первая пачка
+        FAKE.ingest_posts.clear()
+        code, _out = self.ship()
+        self.assertEqual(code, 0)
+        self.assertEqual([len(p["body"]["lines"]) for p in FAKE.ingest_posts], [2, 1])
+        self.assertEqual([tail_word(l) for l in self.posted()], ["line12", "line13", "line14"])
+
+    def test_a_chunk_is_also_limited_by_size(self):
+        big = "я" * 3000  # в JSON с \u-кодами это ~18 КБ на запись
+        self.out["docker logs"] = "\n".join(dline("03:%02d" % i, evo("INFO", "A", big + str(i))) for i in range(10, 50))
+        with mock.patch.object(guard, "SHIP_CHUNK_BYTES", 100000):
+            code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        sizes = [len(p["body"]["lines"]) for p in FAKE.ingest_posts]
+        self.assertEqual(sum(sizes), 40)
+        self.assertGreater(len(sizes), 1)
+        for post in FAKE.ingest_posts:
+            self.assertLess(len(json.dumps(post["body"])), 100000 + 20000)
+
+    def test_overflow_sends_the_newest_lines_and_reports_what_was_skipped(self):
+        self.out["docker logs"] = "\n".join(dline("03:%02d" % i, evo("INFO", "A", "line%d" % i)) for i in range(10, 16))
+        self.set_env(LOG_SHIP_MAX_LINES="4")
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        body = FAKE.ingest_posts[0]["body"]
+        self.assertEqual([tail_word(l) for l in body["lines"]], ["line12", "line13", "line14", "line15"])
+        self.assertEqual(body["dropped"], 2)
+        self.assertIn("пропущено", out)
+        self.assertEqual(self.cursor()["streams"]["docker"]["ns"], at("03:15"))
+        FAKE.ingest_posts.clear()
+        self.ship()
+        self.assertEqual(FAKE.ingest_posts, [])
+
+    def test_lines_below_the_level_are_skipped_but_not_re_read_forever(self):
+        self.set_env(LOG_SHIP_MIN_LEVEL="warn")
+        self.out["docker logs"] = "\n".join([dline("03:10", evo("INFO", "A", "quiet")), dline("03:11", evo("DEBUG", "A", "noise"))])
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(FAKE.ingest_posts, [])
+        self.assertEqual(self.cursor()["streams"]["docker"]["ns"], at("03:11"))
+        self.out["docker logs"] += "\n" + dline("03:12", evo("WARN", "A", "loud"))
+        self.ship()
+        self.assertEqual([tail_word(l) for l in self.posted()], ["loud"])
+
+    def test_lines_with_the_same_timestamp_are_neither_lost_nor_duplicated(self):
+        a = dline("03:10.5", evo("INFO", "A", "first"))
+        b = dline("03:10.5", evo("INFO", "A", "second"))  # тот же момент
+        c = dline("03:11", evo("INFO", "A", "third"))
+        self.out["docker logs"] = "\n".join([a, b, c])
+        self.set_env(LOG_SHIP_CHUNK_LINES="1")
+        FAKE.ingest_script = [(200, {"ok": True}), (500, {"error": "storage_failed"})]
+        self.ship()  # ушла только первая; вторая с тем же временем — нет
+        state = self.cursor()["streams"]["docker"]
+        self.assertEqual(state["ns"], at("03:10.5"))
+        self.assertEqual(len(state["seen"]), 1)
+        FAKE.ingest_posts.clear()
+        self.ship()
+        self.assertEqual([tail_word(l) for l in self.posted()], ["second", "third"])
+
+    def test_the_freshest_seconds_wait_for_the_next_run(self):
+        self.out["docker logs"] = "\n".join([dline("04:50", evo("INFO", "A", "old")), dline("04:59", evo("INFO", "A", "fresh"))])
+        self.ship()
+        self.assertEqual([tail_word(l) for l in self.posted()], ["old"])
+        self.T += 10
+        self.ship()
+        self.assertEqual([tail_word(l) for l in self.posted()], ["old", "fresh"])
+
+    @unittest.skipUnless(fcntl, "замок есть только на POSIX")
+    def test_a_second_run_does_not_overlap_with_a_running_one(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "x"))
+        with open(self.cursor_file + ".lock", "a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ещё идёт", out)
+        self.assertEqual((FAKE.ingest_posts, self.cmds), ([], []))
+        code, out = self.ship()  # замок снят — работает как обычно
+        self.assertEqual(len(FAKE.ingest_posts), 1)
+
+    def test_unwritable_cursor_stops_before_sending_anything(self):
+        blocker = os.path.join(os.path.dirname(self.state_file), "not-a-dir")
+        with open(blocker, "w", encoding="utf-8") as f:
+            f.write("x")
+        self.set_env(LOG_CURSOR_FILE=os.path.join(blocker, "logs-cursor.json"))
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "x"))
+        code, out = self.ship()
+        self.assertEqual(code, 3, out)
+        self.assertEqual(FAKE.ingest_posts, [])
+
+    def test_telegram_alert_once_after_half_an_hour_of_failures(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "x"))
+        FAKE.ingest_script = [(502, "Bad Gateway")] * 20
+        self.ship()
+        self.T += 29 * 60
+        self.ship()
+        self.assertEqual(FAKE.telegram, [])
+        self.T += 2 * 60
+        self.ship()
+        self.assertEqual(len(FAKE.telegram), 2)  # два получателя в TELEGRAM_CHAT_ID
+        self.assertIn("не доходит до сайта", FAKE.telegram[0]["text"])
+        self.T += 5 * 60
+        self.ship()
+        self.assertEqual(len(FAKE.telegram), 2)  # не чаще раза за COOLDOWN_HOURS
+        FAKE.ingest_script.clear()
+        self.assertEqual(self.ship()[0], 0)
+        self.assertNotIn("fail_since", self.cursor())
+
+
+class ShipContentTests(ShipBase):
+    def test_webhook_dumps_stay_home_for_info_but_errors_keep_their_cause(self):
+        for mode in ("color", "plain"):
+            FAKE.ingest_posts.clear()
+            if os.path.exists(self.cursor_file):
+                os.unlink(self.cursor_file)
+            self.out["docker logs"] = "\n".join(self.fixture_lines(mode))
+            code, out = self.ship()
+            self.assertEqual(code, 0, (mode, out))
+            sent = self.posted()
+            blob = json.dumps(sent, ensure_ascii=False)
+            for private in ("ПАЦИЕНТ ПИШЕТ СЕКРЕТНОЕ", "Имя Пациента", "992001112233", "TOKEN123456789"):
+                self.assertNotIn(private, blob, mode)
+            self.assertNotIn("\x1b", blob, mode)
+            self.assertEqual([l["l"] for l in sent], ["info", "info", "error", "warn", "error"], mode)  # DEBUG отфильтрован
+            self.assertTrue(sent[1]["m"].endswith("LOG [WebhookController] [object]"), (mode, sent[1]["m"]))
+            self.assertIn("ECONNREFUSED", sent[2]["m"])
+            self.assertIn("at TCPConnectWrap.afterConnect", sent[2]["m"])  # стек приложен
+            self.assertTrue(sent[2]["m"].startswith("[Evolution API] [Meditur]"), mode)
+            self.assertEqual(json.loads(sent[4]["m"])["msg"], "baileys boom")  # pino-строка Baileys отдельной записью
+
+    def test_secrets_of_this_machine_are_struck_out_before_sending(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "key %s token %s ingest %s tg %s" % (
+            GLOBAL_KEY, "FIXEDTOKEN", INGEST_SECRET, "TG")))
+        self.ship()
+        text = self.posted()[0]["m"]
+        for secret in (GLOBAL_KEY, "FIXEDTOKEN", INGEST_SECRET):
+            self.assertNotIn(secret, text)
+        self.assertEqual(text.count("[скрыто]"), 3)
+        self.assertIn("tg TG", text)  # короче 8 символов не вычёркиваем: так сломались бы обычные слова
+
+    def test_multiline_errors_become_one_record_and_long_lines_are_cut(self):
+        self.out["docker logs"] = "\n".join([
+            dline("03:10", "Error: crash"),
+            dline("03:10.1", "    at foo (/app/a.js:1:1)"),
+            dline("03:10.2", "    at bar (/app/b.js:2:2)"),
+            dline("03:11", "x" * 6000),
+        ])
+        self.ship()
+        first, second = self.posted()
+        self.assertEqual((first["l"], first["m"]), ("error", "Error: crash\n    at foo (/app/a.js:1:1)\n    at bar (/app/b.js:2:2)"))
+        self.assertEqual(len(second["m"]), 4000)
+        self.assertTrue(second["m"].endswith("…"))
+
+    def test_a_long_dump_is_cut_with_a_note(self):
+        dump = [dline("03:10", evo("ERROR", "A", "{", "object"))]  # без цвета дамп начинается прямо в строке заголовка
+        dump += [dline("03:10.%d" % (i + 1), "  key%d: %d," % (i, i)) for i in range(100)]
+        dump += [dline("03:11", "}")]
+        self.out["docker logs"] = "\n".join(dump)
+        self.ship()
+        text = self.posted()[0]["m"]
+        self.assertLessEqual(text.count("\n"), 42)
+        self.assertIn("ещё строк:", text)
+
+    def test_container_events_become_gateway_lines(self):
+        self.out["docker events"] = "\n".join([
+            ev_json("04:00", "start"), ev_json("04:10", "die", 137), ev_json("04:11", "oom"), ev_json("04:20", "die", 0),
+            ev_json("04:21", "exec_die"), ev_json("04:30", "die", 143), ev_json("04:40", "restart"), "oops",
+        ])
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        rows = [(l["s"], l["l"], l["t"][11:19]) for l in self.posted()]
+        self.assertEqual(rows, [("gateway", "info", "10:04:00"), ("gateway", "error", "10:04:10"),
+                                ("gateway", "error", "10:04:11"), ("gateway", "info", "10:04:20"),
+                                ("gateway", "info", "10:04:30"), ("gateway", "info", "10:04:40")])
+        self.assertIn("убит (код 137)", self.posted()[1]["m"])
+        self.assertIn("нехватки памяти", self.posted()[2]["m"])
+        args = self.command("docker events")
+        self.assertEqual(args[args.index("--since") + 1], str(int(SHIP_T) - 15 * 60))
+        self.assertEqual(args[args.index("--until") + 1], str(int(SHIP_T)))
+        self.assertIn("container=evolution_api", args)
+        self.assertEqual(self.cursor()["streams"]["events"]["ns"], at("04:40") + 0)
+
+    def test_guard_journal_lines_get_levels_and_lose_the_timestamp_prefix(self):
+        self.out["journalctl"] = "\n".join([
+            jline("04:00", "2026-11-30 10:04:00  связь: состояние «close» (1 из 2 подряд)"),
+            jline("04:01", "2026-11-30 10:04:01  🔴 Сторож: что-то серьёзное"),
+            jline("04:02", "2026-11-30 10:04:02  ⚠ вебхук: нет событий"),
+            jline("04:03", "Traceback (most recent call last):", priority="3"),
+            jline("04:04", "Starting Evolution API guard...", unit="init.scope", UNIT="evolution-guard.service"),
+            jline("04:05", "evolution-guard.service: Failed with result 'exit-code'.", unit="init.scope", priority="3"),
+            "-- No entries --", "not json", "{broken",
+        ])
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(l["s"], l["l"], l["m"]) for l in self.posted()], [
+            ("guard", "info", "связь: состояние «close» (1 из 2 подряд)"),
+            ("guard", "error", "🔴 Сторож: что-то серьёзное"),
+            ("guard", "warn", "⚠ вебхук: нет событий"),
+            ("guard", "error", "Traceback (most recent call last):"),
+            ("guard", "error", "evolution-guard.service: Failed with result 'exit-code'."),
+        ])
+        args = self.command("journalctl")
+        self.assertEqual(args[:3], ["journalctl", "-u", "evolution-guard"])
+        self.assertEqual(args[args.index("--since") + 1], "-15min")
+
+    def test_binary_journal_messages_are_decoded(self):
+        rec = {"__REALTIME_TIMESTAMP": str(at("04:00") // 1000), "PRIORITY": "6", "_SYSTEMD_UNIT": "evolution-guard.service",
+               "MESSAGE": list("привет".encode("utf-8")) + [255]}
+        self.out["journalctl"] = json.dumps(rec)
+        self.ship()
+        self.assertTrue(self.posted()[0]["m"].startswith("привет"))
+
+    def test_kernel_oom_messages_are_shipped_and_everything_else_is_not(self):
+        self.out["journalctl -k"] = "\n".join([
+            jline("04:00", "Out of memory: Killed process 4242 (node) total-vm:1000kB", unit=None, priority="2"),
+            jline("04:01", "eth0: link up", unit=None),
+            jline("04:02", "oom-kill:constraint=CONSTRAINT_NONE,task=node,pid=4242,uid=0", unit=None),
+        ])
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        rows = self.posted()
+        self.assertEqual([(l["s"], l["l"]) for l in rows], [("guard", "error"), ("guard", "error")])
+        self.assertEqual(rows[0]["m"], "ядро: Out of memory: Killed process 4242 (node) total-vm:1000kB")
+        self.assertTrue(rows[1]["m"].startswith("ядро: oom-kill:constraint=CONSTRAINT_NONE"))
+        kernel = self.command("journalctl -k")
+        self.assertEqual(kernel[:2], ["journalctl", "-k"])
+        self.assertEqual(kernel[kernel.index("--since") + 1], "-15min")
+        self.assertNotIn("-k", self.command("journalctl"))
+
+    def test_memory_line_every_ten_minutes(self):
+        self.set_env(LOG_SHIP_MEM_MINUTES="10")
+        mem = {"MemTotal": 969, "MemAvailable": 210, "SwapTotal": 2047, "SwapFree": 1900}
+        with mock.patch.object(guard, "read_meminfo", return_value=mem):
+            self.ship()
+            line = self.posted()[0]
+            self.assertEqual((line["s"], line["l"], line["t"]), ("guard", "info", "2026-11-30T10:05:00.000000000Z"))
+            for part in ("доступно 210 из 969 МБ", "swap занято 147 из 2047 МБ", "контейнер: 400MiB / 969MiB"):
+                self.assertIn(part, line["m"])
+            n = len(FAKE.ingest_posts)
+            self.T += 60
+            self.ship()
+            self.assertEqual(len(FAKE.ingest_posts), n)  # рано
+            self.T += 540
+            self.ship()
+            self.assertEqual(len(FAKE.ingest_posts), n + 1)
+            mem["MemAvailable"] = 60
+            self.T += 600
+            self.ship()
+            self.assertEqual(FAKE.ingest_posts[-1]["body"]["lines"][0]["l"], "warn")
+
+    def test_a_broken_source_does_not_stop_the_others_and_is_reported_once(self):
+        self.out["journalctl"] = jline("04:00", "2026-11-30 10:04:00  ok: open")
+        self.broken.add("docker logs")
+        code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        texts = [l["m"] for l in self.posted()]
+        self.assertIn("ok: open", texts)
+        warn = [l for l in self.posted() if "журнал контейнера" in l["m"]]
+        self.assertEqual([(l["s"], l["l"]) for l in warn], [("guard", "warn")])
+        self.assertIn("сломан", warn[0]["m"])
+        FAKE.ingest_posts.clear()
+        self.ship()  # источник всё ещё сломан — повторно не сообщаем
+        self.assertEqual(FAKE.ingest_posts, [])
+        self.broken.clear()
+        self.out["docker logs"] = dline("04:10", evo("INFO", "A", "back"))
+        self.T += 60
+        self.ship()
+        texts = [l["m"] for l in self.posted()]
+        self.assertTrue(any("снова читается" in t for t in texts))
+        self.assertTrue(any(t.endswith("back") for t in texts))
+
+    def test_a_bug_in_one_collector_does_not_stop_the_others(self):
+        self.out["docker logs"] = dline("03:10", evo("INFO", "A", "still here"))
+        with mock.patch.object(guard, "collect_events", side_effect=RuntimeError("баг")):
+            code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        self.assertIn("внутренняя ошибка", out)
+        texts = [l["m"] for l in self.posted()]
+        self.assertTrue(any(t.endswith("still here") for t in texts))
+        self.assertTrue(any("события контейнера" in t and "внутренняя ошибка" in t for t in texts))
+
+    def test_the_tail_limit_is_reported(self):
+        self.out["docker logs"] = "\n".join(dline("03:10", evo("INFO", "A", "l%d" % i)) for i in range(5))
+        with mock.patch.object(guard, "SHIP_DOCKER_TAIL", 5):
+            self.ship()
+        self.assertTrue(any("могли быть пропущены" in l["m"] for l in self.posted()))
+
+
+class ShipContractTests(ShipBase):
+    def test_payload_matches_the_fixture_that_the_site_tests_post(self):
+        """То же тело (fixtures/ship-payload.json) принимает тест приёмника на стороне сайта: так обе половины
+        проверяются друг против друга. Обновить фикстуру после намеренной правки: UPDATE_FIXTURES=1 python3 test_guard.py"""
+        self.set_env(LOG_SHIP_MEM_MINUTES="10")
+        self.out["docker logs"] = "\n".join(self.fixture_lines("plain"))
+        self.out["docker events"] = "\n".join([ev_json("04:00", "start"), ev_json("04:10", "die", 137)])
+        self.out["journalctl"] = "\n".join([jline("04:20", "2026-11-30 10:04:20  ⚠ вебхук: нет событий"),
+                                            jline("04:21", "Traceback (most recent call last):", priority="3")])
+        self.out["journalctl -k"] = jline("04:30", "Out of memory: Killed process 4242 (node)", unit=None, priority="2")
+        mem = {"MemTotal": 969, "MemAvailable": 210, "SwapTotal": 2047, "SwapFree": 1900}
+        with mock.patch.object(guard, "read_meminfo", return_value=mem):
+            code, out = self.ship()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(FAKE.ingest_posts), 1)
+        body = FAKE.ingest_posts[0]["body"]
+        path = os.path.join(FIXTURES, "ship-payload.json")
+        if os.environ.get("UPDATE_FIXTURES"):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(body, f, ensure_ascii=False, indent=1)
+                f.write("\n")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(body, json.load(f))
+
+
+class ShipConfigTests(ShipBase):
+    def test_missing_or_wrong_settings_stop_the_run_before_anything_is_read(self):
+        cases = [
+            ({"LOG_INGEST_SECRET": None}, "LOG_INGEST_SECRET"),
+            ({"LOG_SHIP_MIN_LEVEL": "loud"}, "LOG_SHIP_MIN_LEVEL"),
+            ({"LOG_SHIP_MAX_LINES": "много"}, "LOG_SHIP_MAX_LINES"),
+            ({"LOG_SHIP_CHUNK_LINES": "5000"}, "LOG_SHIP_CHUNK_LINES"),
+            ({"LOG_SHIP_MEM_MINUTES": "-1"}, "LOG_SHIP_MEM_MINUTES"),
+            ({"LOG_SHIP_GUARD_UNIT": "--vacuum-size=1"}, "LOG_SHIP_GUARD_UNIT"),
+            ({"EVO_CONTAINER": "-v"}, "EVO_CONTAINER"),
+            ({"LOG_INGEST_URL": "ftp://x/y"}, "LOG_INGEST_URL"),
+            ({"LOG_INGEST_URL": None, "WEBHOOK_URL": None}, "LOG_INGEST_URL"),
+        ]
+        for patch, text in cases:
+            base = dict(self.env)
+            self.set_env(**patch)
+            code, out = self.ship()
+            self.assertEqual(code, 2, (patch, out))
+            self.assertIn(text, out)
+            self.assertEqual((self.cmds, FAKE.ingest_posts), ([], []))
+            self.env = base
+            self.write_env()
+
+    def test_dry_run_shows_what_would_go_and_changes_nothing(self):
+        self.out["docker logs"] = dline("03:10", evo("ERROR", "A", "boom"))
+        code, out = self.run_cmd("--dry-run", "ship-logs")
+        self.assertEqual(code, 0, out)
+        self.assertIn("[dry-run] к отправке: 1", out)
+        self.assertIn("boom", out)
+        self.assertEqual(FAKE.ingest_posts, [])
+        self.assertFalse(os.path.exists(self.cursor_file))
+
+    def test_dry_run_works_before_the_secret_is_set_and_flags_broken_sources(self):
+        self.set_env(LOG_INGEST_SECRET=None)
+        self.broken.add("journalctl -k")
+        code, out = self.run_cmd("--dry-run", "ship-logs")
+        self.assertEqual(code, 1, out)
+        self.assertIn("LOG_INGEST_SECRET", out)
+        self.assertIn("«сообщения ядра» не читается", out)
+
+    def test_site_address_defaults_to_the_one_of_the_webhook(self):
+        cfg = guard.Config({"WEBHOOK_URL": "https://crm.example/api/whatsapp-webhook"})
+        self.assertEqual(guard.ship_settings(cfg).url, "https://crm.example/api/logs-ingest")
+        cfg = guard.Config({"WEBHOOK_URL": "https://crm.example/api/whatsapp-webhook", "LOG_INGEST_URL": "https://other.example/in"})
+        self.assertEqual(guard.ship_settings(cfg).url, "https://other.example/in")
+        self.assertEqual(guard.ship_settings(guard.Config({})).url, "")
+        cfg = guard.Config({"STATE_FILE": "/var/lib/x/state.json"})
+        self.assertEqual(guard.ship_settings(cfg).cursor_file, "/var/lib/x/logs-cursor.json")
+
+    def test_a_typo_in_log_settings_does_not_break_the_watchdog(self):
+        self.set_env(LOG_SHIP_MAX_LINES="abc", LOG_SHIP_MIN_LEVEL="loud")
+        self.T = T0
+        FAKE.add("Meditur")
+        FAKE.webhooks["Meditur"] = good_webhook()
+        FAKE.records["Meditur"] = [msg(0.2)]
+        code, out = self.run_cmd("check")
+        self.assertEqual(code, 0, out)
+
+
+class ShipHelperTests(unittest.TestCase):
+    def test_docker_timestamps(self):
+        parse = guard.parse_docker_line
+        self.assertEqual(parse("2026-11-30T10:00:00.123456789Z hello"), (at("00:00.123456789"), "hello"))
+        self.assertEqual(parse("2026-11-30T10:00:00Z hello"), (at("00:00"), "hello"))
+        self.assertEqual(parse("2026-11-30T10:00:00.5Z x y"), (at("00:00.5"), "x y"))
+        self.assertEqual(parse("2026-11-30T15:00:00+05:00 hello"), (at("00:00"), "hello"))
+        self.assertEqual(parse("2026-11-30T10:00:00.000000001Z"), (at("00:00.000000001"), ""))
+        self.assertIsNone(parse("no timestamp here"))
+        self.assertIsNone(parse("2026-13-45T10:00:00Z bad date"))
+
+    def test_nanosecond_formatting_round_trips(self):
+        self.assertEqual(guard.format_ns(at("03:10.123456789")), "2026-11-30T10:03:10.123456789Z")
+        self.assertEqual(guard.format_ns(at("03:10")), "2026-11-30T10:03:10.000000000Z")
+        self.assertEqual(guard.to_ns(1764497000.5), 1764497000 * 10 ** 9 + 500000000)
+
+    def test_levels(self):
+        level = guard.infer_level
+        self.assertEqual(level('{"level":60,"msg":"x"}'), "error")
+        self.assertEqual(level('{"level":40}'), "warn")
+        self.assertEqual(level('{"level":30}'), "info")
+        self.assertEqual(level('{"level":20}'), "debug")
+        self.assertEqual(level('{"level":"warn"}'), "warn")
+        self.assertEqual(level("Error: connect ECONNREFUSED"), "error")
+        self.assertEqual(level("TypeError: x is not a function"), "error")
+        self.assertEqual(level("(node:1) [DEP0040] DeprecationWarning: The `punycode` module is deprecated."), "warn")
+        self.assertEqual(level("FATAL: out of space"), "error")
+        self.assertEqual(level("trace: something"), "info")  # как на сайте: только заглавные слова
+        self.assertEqual(level("Server started"), "info")
+        self.assertEqual(guard.guard_level("всё хорошо", 6), "info")
+        self.assertEqual(guard.guard_level("⚠ плохо", 6), "warn")
+        self.assertEqual(guard.guard_level("🔴 совсем плохо", 6), "error")
+        self.assertEqual(guard.guard_level("трассировка", 3), "error")
+        self.assertEqual(guard.guard_level("предупреждение systemd", 4), "warn")
+
+    def test_clean_text(self):
+        clean = guard.clean_text
+        self.assertEqual(clean("\x1b[1m\x1b[31mred\x1b[0m\x00ok\r\n"), "redok\n")
+        self.assertEqual(clean("a\tb"), "a\tb")
+        self.assertEqual(clean("token=SECRETSECRET1 end", ["SECRETSECRET1"]), "token=[скрыто] end")
+        long = "x" * 3990 + "SECRETSECRET1" + "y" * 100  # секрет на границе обрезки не должен уйти наполовину открытым
+        cut = clean(long, ["SECRETSECRET1"])
+        self.assertEqual(len(cut), 4000)
+        self.assertNotIn("SECRET", cut)
+        self.assertTrue(cut.endswith("…"))
+
+    def test_cursor_keeps_equal_timestamps_apart(self):
+        s = guard.Stream()
+        self.assertTrue(s.is_new(10, "a"))
+        s.advance(10, "a")
+        self.assertFalse(s.is_new(10, "a"))
+        self.assertTrue(s.is_new(10, "b"))
+        self.assertTrue(s.is_new(11, "a"))
+        s.advance(11, "c")
+        self.assertEqual((s.ns, s.seen), (11, {"c"}))
+        s.advance(5, "old")  # старше курсора — игнорируется
+        self.assertEqual((s.ns, s.seen), (11, {"c"}))
+        again = guard.Stream(json.loads(json.dumps(s.dump())))
+        self.assertEqual((again.ns, again.seen), (11, {"c"}))
+        for broken in (None, [], {"ns": "x"}, {"ns": -5}, {"ns": True}, {"ns": 3, "seen": "abc"}):
+            self.assertEqual(guard.Stream(broken).ns in (0, 3), True)
+
+    def test_window_minutes(self):
+        t = at("05:00") / 1e9
+        self.assertEqual(guard.window_minutes(guard.Stream(), t, 15), 15)
+        self.assertEqual(guard.window_minutes(guard.Stream({"ns": at("03:30")}), t, 15), 3)
+        self.assertEqual(guard.window_minutes(guard.Stream({"ns": at("04:59")}), t, 15), 2)
+        self.assertEqual(guard.window_minutes(guard.Stream({"ns": 1}), t, 15), 3 * 24 * 60)  # глубже срока хранения не идём
+
+    def test_replies_are_classified(self):
+        c = guard.classify_reply
+        self.assertEqual(c(200, {"ok": True, "accepted": 1})[0], "ok")
+        for status, data in [(0, "refused"), (200, "<html>"), (200, {"ok": False}), (503, "waking"), (503, {"error": "x"}),
+                             (500, {"error": "storage_failed"}), (429, None), (502, "Bad Gateway")]:
+            self.assertEqual(c(status, data)[0], "retry", (status, data))
+        for status, data in [(401, {"error": "unauthorized"}), (503, {"error": "disabled"}), (404, "nf"), (403, "x"),
+                             (400, {"error": "bad_json"}), (405, None), (413, {"error": "too_large"})]:
+            self.assertEqual(c(status, data)[0], "fatal", (status, data))
+
+    def test_container_lines_group_into_records(self):
+        rows = [
+            (1, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   LOG  [Webhook] [object]"),
+            (2, "{"), (3, "  data: { message: 'секрет' }"), (4, "}"), (5, ""),
+            (6, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:01   INFO  [Boot] [string] привет"),
+            (7, '{"level":30,"msg":"pino line"}'),
+        ]
+        groups = guard.group_container_lines(rows)
+        self.assertEqual([(g[0], g[1], g[2]) for g in groups], [(1, 4, "info"), (6, 6, "info"), (7, 7, "info")])
+        self.assertTrue(groups[0][3].endswith("LOG [Webhook] [object]"))
+        self.assertNotIn("секрет", groups[0][3])
+        # окно началось с середины дампа: обрывки не берём
+        orphan = [(1, "  data: { x: 1 }"), (2, "}"), (3, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:01   INFO  [A] [string] ok")]
+        self.assertEqual([g[0] for g in guard.group_container_lines(orphan)], [3])
+        # строка pino сразу после незакрытого дампа — отдельная запись, а не его продолжение
+        open_dump = [(1, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   ERROR  [A] [object]"), (2, "{"), (3, '{"level":50}')]
+        self.assertEqual([g[0] for g in guard.group_container_lines(open_dump)], [1, 3])
+
+    def test_inline_objects_in_plain_mode_are_cut_too(self):
+        row = (1, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   LOG  [Webhook] [object] { text: 'секрет' }")
+        (group,) = guard.group_container_lines([row, (2, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:01   INFO  [A] [string] next")])[:1]
+        self.assertTrue(group[3].endswith("[object]"))
+        self.assertNotIn("секрет", group[3])
 
 
 if __name__ == "__main__":

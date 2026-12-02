@@ -1,0 +1,71 @@
+{
+ "host": "evo-vm",
+ "lines": [
+  {
+   "t": "2026-11-30T10:03:10.000000000Z",
+   "s": "gateway",
+   "m": "[Evolution API] [Meditur] 1 - Mon Nov 30 2026 10:00:00 INFO [ChannelStartupService] [string] Phone number: 992000000000",
+   "l": "info"
+  },
+  {
+   "t": "2026-11-30T10:03:11.000000000Z",
+   "s": "gateway",
+   "m": "[Evolution API] [Meditur] 1 - Mon Nov 30 2026 10:00:00 LOG [WebhookController] [object]",
+   "l": "info"
+  },
+  {
+   "t": "2026-11-30T10:03:22.000000000Z",
+   "s": "gateway",
+   "m": "[Evolution API] [Meditur] 1 - Mon Nov 30 2026 10:00:00 ERROR [WebhookController] [object] {\n  local: 'webhook.sendData-Webhook',\n  message: 'Tentativa 1/3 falhou: connect ECONNREFUSED',\n  code: 'ECONNREFUSED',\n  stack: 'Error: connect ECONNREFUSED 127.0.0.1:3000\\n' +\n    '    at TCPConnectWrap.afterConnect (node:net:1555:16)',\n  url: 'https://crm.example/api/whatsapp-webhook'\n}",
+   "l": "error"
+  },
+  {
+   "t": "2026-11-30T10:03:30.000000000Z",
+   "s": "gateway",
+   "m": "[Evolution API] 1 - Mon Nov 30 2026 10:00:00 WARN [ChannelStartupService] [string] Connection state: close",
+   "l": "warn"
+  },
+  {
+   "t": "2026-11-30T10:03:32.000000000Z",
+   "s": "gateway",
+   "m": "{\"level\":50,\"time\":1764496800000,\"msg\":\"baileys boom\"}",
+   "l": "error"
+  },
+  {
+   "t": "2026-11-30T10:04:00.000000000Z",
+   "s": "gateway",
+   "m": "контейнер запущен",
+   "l": "info"
+  },
+  {
+   "t": "2026-11-30T10:04:10.000000000Z",
+   "s": "gateway",
+   "m": "контейнер убит (код 137): принудительная остановка или нехватка памяти",
+   "l": "error"
+  },
+  {
+   "t": "2026-11-30T10:04:20.000000000Z",
+   "s": "guard",
+   "m": "⚠ вебхук: нет событий",
+   "l": "warn"
+  },
+  {
+   "t": "2026-11-30T10:04:21.000000000Z",
+   "s": "guard",
+   "m": "Traceback (most recent call last):",
+   "l": "error"
+  },
+  {
+   "t": "2026-11-30T10:04:30.000000000Z",
+   "s": "guard",
+   "m": "ядро: Out of memory: Killed process 4242 (node)",
+   "l": "error"
+  },
+  {
+   "t": "2026-11-30T10:05:00.000000000Z",
+   "s": "guard",
+   "m": "память: доступно 210 из 969 МБ; swap занято 147 из 2047 МБ; контейнер: 400MiB / 969MiB",
+   "l": "info"
+  }
+ ]
+}

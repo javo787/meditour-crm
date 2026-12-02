@@ -1,7 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // pdfmake читает шрифты с диска, mammoth разбирает .docx: оба не должны собираться webpack-ом.
-  experimental: { serverComponentsExternalPackages: ["pdfmake", "mammoth"] },
+  // instrumentationHook: instrumentation.ts включает запись вывода приложения в раздел «Журналы».
+  experimental: { serverComponentsExternalPackages: ["pdfmake", "mammoth"], instrumentationHook: true },
   async headers() {
     return [
       {
