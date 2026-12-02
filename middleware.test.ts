@@ -13,4 +13,12 @@ describe("middleware matcher", () => {
     expect(apiMatcher.test("/api/leads")).toBe(true);
     expect(apiMatcher.test("/api/settings/instagram")).toBe(true);
   });
+
+  it("leaves only the machine-to-machine log intake out of the sign-in check", () => {
+    expect(apiMatcher.test("/api/logs-ingest")).toBe(false);
+    // Просмотр журнала — для людей: сначала вход в CRM, потом ещё и пароль раздела.
+    expect(apiMatcher.test("/api/settings/logs")).toBe(true);
+    expect(apiMatcher.test("/api/settings/logs/unlock")).toBe(true);
+    expect(apiMatcher.test("/api/settings/logs/lock")).toBe(true);
+  });
 });
