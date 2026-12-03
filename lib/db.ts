@@ -3,6 +3,7 @@ import { ObjectId, type Collection, type Filter } from "mongodb";
 
 import { getDb } from "@/lib/mongodb";
 import { createLogger } from "@/lib/logger";
+import { withKeyLock } from "@/lib/keyed-lock";
 import { ECHO_WINDOW_MS, findEchoMatch } from "@/lib/outgoing-echo";
 import { applyTeamPatch, UNASSIGNED, type TeamPatch, type TeamSettings } from "@/lib/team";
 import { DEFAULT_CRM_TIMEZONE, endOfDayInZone } from "@/lib/touches";
@@ -250,11 +251,13 @@ export async function getLead(id: string): Promise<Lead | undefined> {
 
 export async function findLeadByPhone(phone: string): Promise<Lead | undefined> {
   const col = await leadsCollection();
-  const doc = await col.findOne({ phone });
+  // Если по одному номеру уже оказалось несколько лидов (дубли прошлых лет),
+  // всегда берём самого раннего — иначе переписка расползается между ними.
+  const doc = await col.findOne({ phone }, { sort: { createdAt: 1, _id: 1 } });
   return doc ? toLead(doc) : undefined;
 }
 
-export async function createLead(input: {
+export interface NewLeadInput {
   name: string;
   phone: string;
   diagnosis?: string;
@@ -267,7 +270,33 @@ export async function createLead(input: {
   nextTouch?: string;
   notes?: string;
   anamnesis?: Lead["anamnesis"];
-}): Promise<Lead> {
+}
+
+/**
+ * «Найти лида по номеру, а если нет — завести». Вызовы с одним и тем же
+ * номером выстраиваются в очередь: второй увидит лида, которого создал первый.
+ *
+ * Раньше вебхук делал findLeadByPhone, а потом createLead отдельными шагами.
+ * Фото-альбом приходит несколькими вебхуками почти одновременно — каждый
+ * успевал не найти лида и создавал своего. В итоге на одного пациента
+ * заводилось два лида, у каждого — своя пачка сообщений и свой ответ ИИ:
+ * пациент получал два приветствия подряд, иногда на разных языках.
+ *
+ * created = true только у того вызова, который лида действительно создал.
+ */
+export async function findOrCreateLeadByPhone(
+  phone: string,
+  input: Omit<NewLeadInput, "phone">
+): Promise<{ lead: Lead; created: boolean }> {
+  return withKeyLock(`lead-phone:${phone}`, async () => {
+    const existing = await findLeadByPhone(phone);
+    if (existing) return { lead: existing, created: false };
+    const lead = await createLead({ ...input, phone });
+    return { lead, created: true };
+  });
+}
+
+export async function createLead(input: NewLeadInput): Promise<Lead> {
   const col = await leadsCollection();
   const now = new Date().toISOString();
   const doc = {
