@@ -4,8 +4,8 @@ import {
   addMessage,
   claimOutgoingEcho,
   createDocument,
-  createLead,
   findLeadByPhone,
+  findOrCreateLeadByPhone,
   getLead,
   getMessages,
   hasMessageWithWaId,
@@ -403,16 +403,20 @@ async function processNewMessage(
   log: Logger
 ) {
   // 1) Проверяем, существует ли номер в базе — если нет, заводим лид «Новый».
-  let lead = await findLeadByPhone(phone);
-  if (!lead) {
-    log.info("8. лид с таким номером не найден — создаём новый", { phone, pushName: data?.pushName });
-    lead = await createLead({
-      name: data?.pushName || (phone.endsWith("@lid") ? "Контакт WhatsApp (номер скрыт)" : phone),
+  // Поиск и создание — одним шагом с очередью по номеру: фото-альбом приходит
+  // несколькими вебхуками почти одновременно, и раздельные find + create
+  // заводили на одного пациента по лиду на каждое фото (см. findOrCreateLeadByPhone).
+  const { lead, created } = await findOrCreateLeadByPhone(phone, {
+    name: data?.pushName || (phone.endsWith("@lid") ? "Контакт WhatsApp (номер скрыт)" : phone),
+    stage: "new",
+    source: "WhatsApp",
+  });
+  if (created) {
+    log.info("8. лид с таким номером не найден — создан новый", {
+      leadId: lead.id,
       phone,
-      stage: "new",
-      source: "WhatsApp",
+      pushName: data?.pushName,
     });
-    log.info("8. новый лид создан", { leadId: lead.id });
   } else {
     log.info("8. найден существующий лид", { leadId: lead.id, stage: lead.stage, aiPaused: lead.aiPaused });
   }
