@@ -785,6 +785,7 @@ SHIP_FAIL_ALERT_SEC = 30 * 60       # столько журнал не дохо�
 SHIP_SEEN_LIMIT = 200               # сколько отпечатков записей с одинаковым временем помнит курсор
 SHIP_MAX_AGE_MIN = 3 * 24 * 60      # дольше сайт записи не хранит — глубже не читаем
 SHIP_SETTLE_SEC = 2                 # самые свежие секунды не трогаем: запись могла быть дописана не до конца
+SHIP_FRAGMENT_GAP_NS = 10 ** 9      # строки одного вывода печатаются разом: их метки времени отличаются на микросекунды
 SHIP_STREAMS = ("docker", "events", "journal", "kernel")
 SHIP_TITLES = {
     "docker": "журнал контейнера", "events": "события контейнера",
@@ -1023,7 +1024,10 @@ def group_container_lines(rows):
                 cur["open"] = False  # пустая строка закрывает дамп
             continue
         # Строка «{"…» — это pino-JSON от Baileys, а не часть дампа (дамп печатает ключи без кавычек).
-        if cur is not None and cur["open"] and not text.startswith('{"') and (cur["dump"] or text[0] in " \t"):
+        pino = text.startswith('{"')
+        # Строки одного вывода идут подряд с разницей в микросекунды; пауза в секунду — уже другой вывод.
+        near = cur is not None and ns - cur["last"] <= SHIP_FRAGMENT_GAP_NS
+        if cur is not None and cur["open"] and near and not pino and (cur["dump"] or text[0] in " \t"):
             cur["last"] = ns
             if len(cur["lines"]) <= SHIP_DUMP_LINES:
                 cur["lines"].append(text)
@@ -1032,16 +1036,27 @@ def group_container_lines(rows):
             if cur["dump"] and text in ("}", "]"):
                 cur["open"] = False  # закрывающая скобка верхнего уровня стоит в первой колонке
             continue
-        if cur is None and not text.startswith('{"') and (
-                text[0] in " \t})]" or text in ("{", "[") or text.startswith(("{ ", "[ "))):
-            continue  # начало окна пришлось на середину чьего-то дампа — обрывки не берём
-        cur = {"ns": ns, "last": ns, "level": infer_level(text), "lines": [text], "dump": False, "open": True,
-               "extra": 0, "title": text}
+        if not pino and (text[0] in " \t})]" or text in ("{", "[") or text.startswith(("{ ", "[ "))):
+            # Обрывок дампа без заголовка. Сразу за записью — это её продолжение (содержимое у обычных записей
+            # не отправляется), а без неё окно началось с середины чьего-то дампа: отдельной записью он не станет.
+            if near:
+                cur["last"] = ns
+                if len(cur["lines"]) <= SHIP_DUMP_LINES:
+                    cur["lines"].append(text)
+                else:
+                    cur["extra"] += 1
+            continue
+        # Вывод без заголовка Evolution (например, «CACHE: {» с отступами ниже): если строка открывает объект,
+        # это такой же дамп — содержимое прикладывается только к предупреждению и ошибке.
+        cur = {"ns": ns, "last": ns, "level": infer_level(text), "lines": [text],
+               "dump": text.rstrip().endswith(("{", "[")), "open": True, "extra": 0, "title": text, "foreign": True}
         groups.append(cur)
     out = []
     for g in groups:
         if g["dump"] and g["level"] not in ("warn", "error"):
             lines = [g["title"]]
+            if g.get("foreign") and (len(g["lines"]) > 1 or g["extra"]):
+                lines = [g["title"].rstrip() + " … " + ("}" if g["title"].rstrip().endswith("{") else "]")]
         else:
             lines = g["lines"] + (["… (ещё строк: %d)" % g["extra"]] if g["extra"] else [])
         out.append((g["ns"], g["last"], g["level"], "\n".join(lines)))

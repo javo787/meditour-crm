@@ -1347,6 +1347,45 @@ class ShipHelperTests(unittest.TestCase):
         open_dump = [(1, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   ERROR  [A] [object]"), (2, "{"), (3, '{"level":50}')]
         self.assertEqual([g[0] for g in guard.group_container_lines(open_dump)], [1, 3])
 
+    def test_headerless_dump_fragments_do_not_become_records(self):
+        # Так выглядел пробный запуск на настоящей машине: обрывки дампа без заголовка шли отдельными записями.
+        head = "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   LOG  [Webhook] [object]"
+        rows = [
+            (1, head), (2, "{"), (3, "  a: 1"), (4, "}"), (5, ""),
+            (6, '  "id": "279079106412750@lid",'), (7, "}"), (8, "  {"), (9, "  ]"),  # хвост без заголовка
+            (10, "CACHE: {"), (11, "  chats: { text: 'секрет пациента' },"), (12, "}"),  # чужой дамп: одна запись
+        ]
+        groups = guard.group_container_lines(rows)
+        self.assertEqual([(g[0], g[1]) for g in groups], [(1, 9), (10, 12)])
+        self.assertEqual(groups[1][3], "CACHE: { … }")
+        text = "\n".join(g[3] for g in groups)
+        for leaked in ("279079106412750", "секрет", "a: 1"):
+            self.assertNotIn(leaked, text)
+
+    def test_fragments_after_a_pause_are_orphans_not_continuations(self):
+        ok = "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   INFO  [A] [string] ok"
+        later = 5 * 10 ** 9
+        groups = guard.group_container_lines([(1, ok), (1 + later, "  data: x"), (2 + later, "}")])
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("data", groups[0][3])
+        self.assertEqual(groups[0][1], 1)  # «последняя строка» не сдвинулась: записи не приписали чужое
+
+    def test_error_line_after_a_dump_is_not_hidden_in_it(self):
+        head = "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   LOG  [Webhook] [object]"
+        rows = [(1, head), (2, "{"), (3, "}"), (4, ""), (5, "Error: boom"), (6, "    at f (x.js:1:1)")]
+        groups = guard.group_container_lines(rows)
+        self.assertEqual([g[2] for g in groups], ["info", "error"])
+        self.assertEqual(groups[1][3], "Error: boom\n    at f (x.js:1:1)")
+
+    def test_headerless_dump_of_an_error_is_kept_whole(self):
+        groups = guard.group_container_lines([(1, "Error: failed {"), (2, "  code: 'E1',"), (3, "}")])
+        self.assertEqual(len(groups), 1)
+        self.assertEqual((groups[0][2], groups[0][3]), ("error", "Error: failed {\n  code: 'E1',\n}"))
+
+    def test_unclosed_dump_does_not_swallow_lines_after_a_pause(self):
+        groups = guard.group_container_lines([(1, "CACHE: {"), (2, "  a: 1"), (3 + 5 * 10 ** 9, "Error: later")])
+        self.assertEqual([(g[2], g[3]) for g in groups], [("info", "CACHE: { … }"), ("error", "Error: later")])
+
     def test_inline_objects_in_plain_mode_are_cut_too(self):
         row = (1, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:00   LOG  [Webhook] [object] { text: 'секрет' }")
         (group,) = guard.group_container_lines([row, (2, "[Evolution API] [M] 1 - Mon Nov 30 2026 10:00:01   INFO  [A] [string] next")])[:1]
