@@ -4,6 +4,7 @@ import { ObjectId, type Collection, type Filter } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { createLogger } from "@/lib/logger";
 import { withKeyLock } from "@/lib/keyed-lock";
+import type { CompletenessReport } from "@/lib/completeness";
 import { ECHO_WINDOW_MS, findEchoMatch } from "@/lib/outgoing-echo";
 import { applyTeamPatch, UNASSIGNED, type TeamPatch, type TeamSettings } from "@/lib/team";
 import { DEFAULT_CRM_TIMEZONE, endOfDayInZone } from "@/lib/touches";
@@ -1044,6 +1045,28 @@ export async function saveDossierProfile(leadId: string, profile: DossierProfile
       { $set: { name: profile.name ?? "", dob: profile.dob ?? "", gender: profile.gender } },
       { upsert: true }
     );
+}
+
+// Отчёт о полноте информации по делу (lib/completeness.ts) лежит отдельной коллекцией, а не в самом лиде:
+// иначе он раздувал бы каждый ответ со списком лидов и канбан.
+interface CompletenessReportDoc {
+  _id: ObjectId; // = _id лида
+  report: CompletenessReport;
+}
+
+export async function getCompletenessReport(leadId: string): Promise<CompletenessReport | null> {
+  if (!ObjectId.isValid(leadId)) return null;
+  const db = await getDb();
+  const doc = await db.collection<CompletenessReportDoc>("CompletenessReports").findOne({ _id: new ObjectId(leadId) });
+  return doc?.report ?? null;
+}
+
+export async function saveCompletenessReport(leadId: string, report: CompletenessReport): Promise<void> {
+  if (!ObjectId.isValid(leadId)) return;
+  const db = await getDb();
+  await db
+    .collection<CompletenessReportDoc>("CompletenessReports")
+    .updateOne({ _id: new ObjectId(leadId) }, { $set: { report } }, { upsert: true });
 }
 
 /** Есть ли что разбирать (в очереди или зависшее) — чтобы запустить очередь после рестарта. */

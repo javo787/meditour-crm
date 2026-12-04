@@ -20,6 +20,7 @@ import { askGemini } from "@/lib/gemini";
 import { startTranscription, waitForTranscript, resolveVoiceItems, TRANSCRIPTION_TIMEOUT_MS } from "@/lib/transcription";
 import { interBubblePauseMs, readDelayMs, typingDelayMs } from "@/lib/humanize";
 import { createLogger, newRequestId, Logger } from "@/lib/logger";
+import { startAutoCompletenessCheck } from "@/lib/completeness-service";
 import { notifyCoordinator } from "@/lib/telegram-alerts";
 import { resolveWhatsAppJid } from "@/lib/whatsapp-jid";
 
@@ -797,6 +798,9 @@ async function processBatchInner(leadId: string, phone: string, log: Logger, req
     // Координатору — сообщение в Telegram с кнопкой на WhatsApp-чат этого лида. Не ждём и не падаем:
     // пациент уже получил ответ, а notifyCoordinator сам глушит любые ошибки.
     void notifyCoordinator("handoff", { id: leadId, name: lead.name, phone: lead.phone || phone });
+    // Проверка полноты дела для индийских врачей: результат ждёт координатора в карточке пациента.
+    // Тоже не ждём и не падаем — startAutoCompletenessCheck сам глушит ошибки.
+    startAutoCompletenessCheck(leadId);
   }
 }
 
