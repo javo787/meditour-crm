@@ -7,6 +7,11 @@ jest.mock("./logger", () => ({
   }),
 }));
 
+// Выключатель кэша из настроек. В большинстве тестов он включён — так они проверяют ровно тот путь,
+// где создание кэша не удалось и инструкция уходит инлайном; сам выключатель — в отдельном блоке ниже.
+const mockCacheEnabled = jest.fn(async () => true);
+jest.mock("./ai-settings", () => ({ isPromptCacheEnabled: () => mockCacheEnabled() }));
+
 type FetchCall = { url: string; body: any };
 
 // Мок Gemini: кэш промпта всегда «не создался» (шлём инструкцию инлайном),
@@ -434,5 +439,74 @@ describe("historyText", () => {
       transcript: { text: "hello" }
     };
     expect(historyText(m)).toContain("🎤 Голосовое сообщение (расшифровка): «hello»");
+  });
+});
+
+describe("askGemini: выключатель кэша инструкции", () => {
+  const replyJson = JSON.stringify({ language: "ru", messages: ["Здравствуйте!"], handoff: false });
+
+  // Мок, в котором кэш создаётся успешно, — чтобы было видно, использует ли его запрос.
+  function mockGeminiWithCache() {
+    const generateBodies: any[] = [];
+    let cacheRequests = 0;
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) {
+        cacheRequests++;
+        return { ok: true, status: 200, json: async () => ({ name: "cachedContents/test" }) } as any;
+      }
+      generateBodies.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: replyJson }] } }] }),
+      } as any;
+    }) as any;
+    return { generateBodies, cacheRequests: () => cacheRequests };
+  }
+
+  afterEach(() => {
+    mockCacheEnabled.mockImplementation(async () => true);
+  });
+
+  it("выключен: кэш не создаётся, инструкция уходит прямо в запросе", async () => {
+    mockCacheEnabled.mockImplementation(async () => false);
+    const mock = mockGeminiWithCache();
+    const { askGemini } = await load();
+
+    await askGemini({ history: [], items });
+
+    expect(mock.cacheRequests()).toBe(0);
+    expect(mock.generateBodies).toHaveLength(1);
+    expect(mock.generateBodies[0].cachedContent).toBeUndefined();
+    expect(mock.generateBodies[0].systemInstruction.parts[0].text.length).toBeGreaterThan(1000);
+  });
+
+  it("включён: кэш создаётся один раз, запрос ссылается на него без инструкции", async () => {
+    mockCacheEnabled.mockImplementation(async () => true);
+    const mock = mockGeminiWithCache();
+    const { askGemini } = await load();
+
+    await askGemini({ history: [], items });
+    await askGemini({ history: [], items });
+
+    expect(mock.cacheRequests()).toBe(1);
+    expect(mock.generateBodies).toHaveLength(2);
+    for (const body of mock.generateBodies) {
+      expect(body.cachedContent).toBe("cachedContents/test");
+      expect(body.systemInstruction).toBeUndefined();
+    }
+  });
+
+  it("выключатель читается на каждом запросе: выключили — следующий запрос идёт без кэша", async () => {
+    const mock = mockGeminiWithCache();
+    const { askGemini } = await load();
+
+    await askGemini({ history: [], items });
+    mockCacheEnabled.mockImplementation(async () => false);
+    await askGemini({ history: [], items });
+
+    expect(mock.generateBodies[0].cachedContent).toBe("cachedContents/test");
+    expect(mock.generateBodies[1].cachedContent).toBeUndefined();
+    expect(mock.generateBodies[1].systemInstruction).toBeDefined();
   });
 });

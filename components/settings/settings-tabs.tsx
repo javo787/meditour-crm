@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Activity, FlaskConical, HardDrive, ScrollText, Users, type LucideIcon } from "lucide-react";
 
+import { AiSettingsPanel } from "@/components/settings/ai-settings-panel";
 import { AiTestPanel } from "@/components/settings/ai-test-panel";
 import { LogsPanel } from "@/components/settings/logs-panel";
 import { PlatformStatusPanel } from "@/components/settings/platform-status-panel";
@@ -26,6 +27,7 @@ const PANELS: Record<TabId, () => JSX.Element> = {
   system: () => (
     <div className="flex flex-col gap-5">
       <PlatformStatusPanel />
+      <AiSettingsPanel />
       <TelegramPanel />
     </div>
   ),
