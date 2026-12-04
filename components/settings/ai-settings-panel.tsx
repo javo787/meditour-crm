@@ -57,18 +57,6 @@ export function AiSettingsPanel() {
       description="Кэш инструкции бота: повторяющаяся часть каждого запроса обходится заметно дешевле."
     >
       <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p id="prompt-cache-label" className="text-sm font-medium">
-            Кэшировать инструкцию бота
-          </p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Включайте, когда у ИИ-сервиса подключён платный тариф. На бесплатном тарифе кэш не создаётся, и такие
-            запросы только впустую расходуют дневной лимит, поэтому оставьте выключенным.
-          </p>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Переключатель действует сразу. Уже созданный кэш сам исчезает в течение часа.
-          </p>
-        </div>
         <button
           type="button"
           role="switch"
