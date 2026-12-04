@@ -2,10 +2,18 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 
-import { getCaseAssistantMessages, getDocuments, getDossierProfile, getLead, getMessages } from "@/lib/db";
+import {
+  getCaseAssistantMessages,
+  getCompletenessReport,
+  getDocuments,
+  getDossierProfile,
+  getLead,
+  getMessages,
+} from "@/lib/db";
 import { AnamnesisPanel } from "@/components/leads/patient-card/anamnesis-panel";
 import { CaseAssistantPanel } from "@/components/leads/patient-card/case-assistant-panel";
 import { ChatPanel } from "@/components/leads/patient-card/chat-panel";
+import { CompletenessPanel } from "@/components/leads/patient-card/completeness-panel";
 import { DocumentsPanel } from "@/components/leads/patient-card/documents-panel";
 import { NotesPanel } from "@/components/leads/patient-card/notes-panel";
 import { StagePanel } from "@/components/leads/patient-card/stage-panel";
@@ -18,7 +26,11 @@ export default async function LeadDetailPage({ params }: { params: { id: string 
   if (!lead) notFound();
   const messages = await getMessages(params.id);
   const caseAssistantMessages = await getCaseAssistantMessages(params.id);
-  const [documents, dossierProfile] = await Promise.all([getDocuments(params.id), getDossierProfile(params.id)]);
+  const [documents, dossierProfile, completeness] = await Promise.all([
+    getDocuments(params.id),
+    getDossierProfile(params.id),
+    getCompletenessReport(params.id),
+  ]);
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-5">
@@ -49,6 +61,7 @@ export default async function LeadDetailPage({ params }: { params: { id: string 
             initialDocuments={documents}
             initialProfile={dossierProfile}
           />
+          <CompletenessPanel leadId={lead.id} initialReport={completeness} lastMessageAt={lead.lastMessageAt} />
           <ChatPanel
             leadId={lead.id}
             initialMessages={messages}
@@ -59,7 +72,11 @@ export default async function LeadDetailPage({ params }: { params: { id: string 
           <StagePanel lead={lead} />
           <TagsPanel leadId={lead.id} initialTags={lead.tags} />
           <NotesPanel leadId={lead.id} initialNotes={lead.notes} />
-          <CaseAssistantPanel leadId={lead.id} initialMessages={caseAssistantMessages} />
+          <CaseAssistantPanel
+            leadId={lead.id}
+            initialMessages={caseAssistantMessages}
+            initialMissing={completeness?.missingRequired ?? []}
+          />
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { Check, Copy, FileText, Sparkles } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { AlertTriangle, Check, Copy, FileText, Sparkles } from "lucide-react";
 import { format } from "date-fns";
 import { ru } from "date-fns/locale";
 
@@ -9,16 +9,32 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
+import { COMPLETENESS_EVENT } from "@/components/leads/patient-card/completeness-panel";
 import { cn } from "@/lib/utils";
 import type { CaseAssistantMessage } from "@/lib/types";
 
 export function CaseAssistantPanel({
   leadId,
   initialMessages,
+  initialMissing = [],
 }: {
   leadId: string;
   initialMessages: CaseAssistantMessage[];
+  /** Обязательные пункты, которых не хватает по последней проверке полноты (пусто — всё есть или проверки не было). */
+  initialMissing?: string[];
 }) {
+  const [missing, setMissing] = useState(initialMissing);
+
+  // Панель полноты сообщает, что проверка обновилась, — предупреждение остаётся актуальным без перезагрузки.
+  useEffect(() => {
+    function onUpdated(event: Event) {
+      const report = (event as CustomEvent<{ missingRequired?: string[] }>).detail;
+      setMissing(Array.isArray(report?.missingRequired) ? report.missingRequired : []);
+    }
+    window.addEventListener(COMPLETENESS_EVENT, onUpdated);
+    return () => window.removeEventListener(COMPLETENESS_EVENT, onUpdated);
+  }, []);
+
   const [messages, setMessages] = useState(initialMessages);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -68,6 +84,18 @@ export function CaseAssistantPanel({
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {missing.length > 0 && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <p>
+              По проверке полноты не хватает: {missing.join("; ")}. Запрос можно сформировать, но врачи могут задать
+              уточняющие вопросы. <a href="#completeness" className="font-medium underline">К проверке</a>
+            </p>
+          </div>
+        )}
         {messages.length === 0 ? (
           <p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
             Уже вижу переписку с пациентом в WhatsApp — учту текст и фото/
