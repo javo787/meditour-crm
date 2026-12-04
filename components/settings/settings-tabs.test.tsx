@@ -10,6 +10,7 @@ jest.mock("@/components/settings/platform-status-panel", () => ({ PlatformStatus
 jest.mock("@/components/settings/telegram-panel", () => ({ TelegramPanel: () => <p>панель-телеграм</p> }));
 jest.mock("@/components/settings/storage-panel", () => ({ StoragePanel: () => <p>панель-хранилище</p> }));
 jest.mock("@/components/settings/logs-panel", () => ({ LogsPanel: () => <p>панель-журналы</p> }));
+jest.mock("@/components/settings/ai-settings-panel", () => ({ AiSettingsPanel: () => <p>панель-настройки-ии</p> }));
 jest.mock("@/components/settings/ai-test-panel", () => ({ AiTestPanel: () => <p>панель-ии</p> }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

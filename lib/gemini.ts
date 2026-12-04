@@ -1,6 +1,7 @@
 import type { ChatMessage } from "@/lib/types";
 import { messageTextForModel } from "./transcripts";
 import { createLogger } from "@/lib/logger";
+import { isPromptCacheEnabled } from "@/lib/ai-settings";
 import { MEDITUR_SYSTEM_PROMPT } from "@/lib/playbook";
 import { MEDICAL_OPINION_SYSTEM_PROMPT } from "@/lib/medical-opinion-prompt";
 import { buildDocumentExtractionPrompt } from "@/lib/document-extraction-prompt";
@@ -270,7 +271,10 @@ export async function generateWithFallback(
     throw new Error("GEMINI_API_KEY не задан — добавьте его в .env.local");
   }
 
-  const cachedContentName = options?.cacheable ? await getOrCreatePlaybookCache(logger) : null;
+  // Кэш включается в настройках (по умолчанию выключен): на бесплатном тарифе его
+  // создание всегда отклоняется, и запрос тратит дневной лимит впустую.
+  const cachedContentName =
+    options?.cacheable && (await isPromptCacheEnabled()) ? await getOrCreatePlaybookCache(logger) : null;
 
   let lastStatus = 0;
   let lastBody = "";
