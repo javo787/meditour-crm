@@ -14,10 +14,11 @@ import {
   getDocuments,
   getDossierProfile,
   getLead,
-  getMediaAssetsForLead,
   getMessages,
+  getUnreadChatPhotoIds,
   saveCompletenessReport,
 } from "@/lib/db";
+import { ensureChatPhotosRead, waitForDocumentsRead } from "@/lib/chat-photos";
 import { buildDocumentsContext, prepareDossier } from "@/lib/dossier";
 import { generateWithFallback } from "@/lib/gemini";
 import { createLogger, newRequestId } from "@/lib/logger";
@@ -25,9 +26,6 @@ import { ensureTranscriptsForLead } from "@/lib/transcription";
 import { buildConversationTranscript } from "@/lib/transcripts";
 
 const log = createLogger("completeness");
-
-/** Сколько самых свежих непрочитанных фото из чата прикладываем к запросу: остальное было бы слишком дорого. */
-export const MAX_ATTACHED_PHOTOS = 8;
 
 /** Автопроверка при передаче координатору не повторяется чаще, чем раз в это время. */
 export const AUTO_COOLDOWN_MS = 10 * 60 * 1000;
@@ -69,20 +67,17 @@ async function doCheck(leadId: string, trigger: CompletenessTrigger): Promise<Co
     logger.warn("не удалось расшифровать голосовые перед проверкой", { leadId, message: String(err) })
   );
 
-  const [messages, documents, profile, mediaAssets] = await Promise.all([
+  const [messages, documents, profile, unreadPhotoIds] = await Promise.all([
     getMessages(leadId),
     getDocuments(leadId),
     getDossierProfile(leadId),
-    getMediaAssetsForLead(leadId),
+    getUnreadChatPhotoIds(leadId),
   ]);
   if (messages.length === 0 && documents.length === 0) throw new NothingToCheckError();
 
-  // Фото, уже разобранные в «Документах», идут текстом (перевод); остальные фото из чата — самими картинками.
-  const readMediaIds = new Set(
-    documents.filter((d) => d.status === "done" && d.mediaMessageId).map((d) => d.mediaMessageId as string)
-  );
-  const unreadPhotos = mediaAssets.filter((m) => m.kind === "image" && !readMediaIds.has(m.messageId));
-  const attached = unreadPhotos.slice(-MAX_ATTACHED_PHOTOS);
+  // Картинки модели не отправляем никогда: каждое фото ИИ читает один раз в «Документах», сюда идёт
+  // только готовый перевод. Фото, до которых чтение ещё не дошло, лишь отмечаем в материале.
+  const photosUnread = unreadPhotoIds.length;
 
   const dossier = prepareDossier(documents);
   const now = new Date();
@@ -97,14 +92,11 @@ async function doCheck(leadId: string, trigger: CompletenessTrigger): Promise<Co
     proceduresDone: lead.anamnesis?.proceduresDone,
     documentsText: buildDocumentsContext(documents),
     documentsPending: dossier.inProgress,
-    photosAttached: attached.length,
-    photosSkipped: unreadPhotos.length - attached.length,
+    photosUnread,
     transcript: buildConversationTranscript(messages),
   });
 
-  const parts: Array<Record<string, unknown>> = [{ text: material }];
-  for (const photo of attached) parts.push({ inlineData: { mimeType: photo.mimeType, data: photo.base64 } });
-  const contents = [{ role: "user", parts }];
+  const contents = [{ role: "user", parts: [{ text: material }] }];
 
   logger.info("проверка полноты: отправка запроса", {
     leadId,
@@ -112,7 +104,7 @@ async function doCheck(leadId: string, trigger: CompletenessTrigger): Promise<Co
     messages: messages.length,
     documentsRead: dossier.sections.length + dossier.imaging.length,
     documentsPending: dossier.inProgress,
-    photosAttached: attached.length,
+    photosUnread,
   });
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -141,7 +133,7 @@ async function doCheck(leadId: string, trigger: CompletenessTrigger): Promise<Co
         messages: messages.length,
         documentsRead: dossier.sections.length + dossier.imaging.length,
         documentsPending: dossier.inProgress,
-        photosAttached: attached.length,
+        photosUnread,
       },
     });
     await saveCompletenessReport(leadId, report);
@@ -168,16 +160,40 @@ export function startAutoCompletenessCheck(leadId: string): void {
   });
 }
 
+// Пока одна автопроверка ждёт, пока прочитаются документы, вторая для того же лида не начинается.
+const autoRunning = new Set<string>();
+
 async function autoCheck(leadId: string): Promise<void> {
-  const previous = await getCompletenessReport(leadId);
-  if (previous) {
-    const age = Date.now() - Date.parse(previous.generatedAt);
-    if (Number.isFinite(age) && age < AUTO_COOLDOWN_MS) return;
-  }
+  if (autoRunning.has(leadId)) return;
+  autoRunning.add(leadId);
   try {
-    await runCompletenessCheck(leadId, "handoff");
-  } catch (err) {
-    if (err instanceof NothingToCheckError || err instanceof LeadNotFoundError) return;
-    throw err;
+    const previous = await getCompletenessReport(leadId);
+    if (previous) {
+      const age = Date.now() - Date.parse(previous.generatedAt);
+      if (Number.isFinite(age) && age < AUTO_COOLDOWN_MS) return;
+    }
+
+    // Фото из чата сначала читаются в «Документах» (один раз), и только потом идёт проверка по тексту:
+    // иначе она отметила бы «нет» то, что пациент уже прислал снимком, и бот спросил бы это второй раз.
+    try {
+      const state = await ensureChatPhotosRead(leadId);
+      if (state.reading > 0) {
+        const stillReading = await waitForDocumentsRead(leadId);
+        if (stillReading > 0) {
+          log.warn("автопроверка полноты идёт, не дождавшись чтения всех документов", { leadId, stillReading });
+        }
+      }
+    } catch (err) {
+      log.warn("не удалось подготовить фото перед автопроверкой", { leadId, message: err instanceof Error ? err.message : String(err) });
+    }
+
+    try {
+      await runCompletenessCheck(leadId, "handoff");
+    } catch (err) {
+      if (err instanceof NothingToCheckError || err instanceof LeadNotFoundError) return;
+      throw err;
+    }
+  } finally {
+    autoRunning.delete(leadId);
   }
 }

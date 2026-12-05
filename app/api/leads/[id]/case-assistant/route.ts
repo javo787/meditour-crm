@@ -8,6 +8,7 @@ import {
   getMediaAssetsForLead,
   getMessages,
 } from "@/lib/db";
+import { ensureChatPhotosRead, readingNotice, unreadableDocumentsNote } from "@/lib/chat-photos";
 import { buildDocumentsContext } from "@/lib/dossier";
 import { ensureTranscriptsForLead } from "@/lib/transcription";
 import { buildConversationTranscript } from "@/lib/transcripts";
@@ -68,43 +69,44 @@ export async function POST(
     return NextResponse.json({ error: "Пустое сообщение" }, { status: 400 });
   }
 
+  // Фото из чата сначала читаются в «Документах», и только потом идут в запрос врачам — готовым
+  // текстом. Пока идёт чтение, к ИИ не обращаемся и реплику не сохраняем: координатор отправит её
+  // ещё раз, когда документы будут готовы, и в истории не будет дублей.
+  const photos = await ensureChatPhotosRead(params.id);
+  if (photos.reading > 0) {
+    logger.info("Запрос подождёт: фото читаются в «Документах»", { leadId: params.id, ...photos });
+    return NextResponse.json({ error: readingNotice(photos), code: "documents-reading" }, { status: 409 });
+  }
+
   // Сохраняем реплику координатора сразу, до вызова Gemini — она уже
   // валидный факт истории независимо от того, получится ли документ.
   const userMessage = await addCaseAssistantMessage(params.id, "user", parsed.data.text);
   await ensureTranscriptsForLead(params.id);
 
-  const [history, whatsappMessages, allMediaAssets, documents] = await Promise.all([
+  const [history, whatsappMessages, audioAssets, documents] = await Promise.all([
     getCaseAssistantMessages(params.id),
     getMessages(params.id),
-    getMediaAssetsForLead(params.id),
+    getMediaAssetsForLead(params.id, "audio"),
     getDocuments(params.id),
   ]);
 
-  // Фото, которые уже разобраны в «Документах», идут в ассистент текстом
-  // (перевод), а не картинкой: раньше каждая реплика координатора заново
-  // отправляла в Gemini все фото лида целиком. Неразобранные фото и голосовые
-  // по-прежнему прикладываются как есть.
-  const processedMediaIds = new Set(
-    documents.filter((d) => d.status === "done" && d.mediaMessageId).map((d) => d.mediaMessageId as string)
-  );
-
-  // Also filter out audio files that have transcripts, so we don't send both transcript and audio to Gemini
-  const msgsWithTranscript = new Set(whatsappMessages.filter(m => m.transcript).map(m => m.id));
-  const mediaAssets = allMediaAssets.filter((m) =>
-    (m.kind === "audio" && !msgsWithTranscript.has(m.messageId)) ||
-    (m.kind === "image" && !processedMediaIds.has(m.messageId))
-  );
+  // Фото в запрос не прикладываются никогда: все фото из чата уже прочитаны в «Документах» и идут
+  // сюда готовым переводом (раньше каждая реплика координатора заново отправляла в Gemini все
+  // неразобранные картинки). Прикладываются только голосовые, у которых ещё нет расшифровки.
+  const msgsWithTranscript = new Set(whatsappMessages.filter((m) => m.transcript).map((m) => m.id));
+  const mediaAssets = audioAssets.filter((m) => !msgsWithTranscript.has(m.messageId));
 
   const transcript = buildConversationTranscript(whatsappMessages);
   const documentsContext = buildDocumentsContext(documents);
-  const leadContext = [buildLeadContext(lead), documentsContext, transcript].filter(Boolean).join("\n\n");
+  const leadContext = [buildLeadContext(lead), documentsContext, unreadableDocumentsNote(documents), transcript]
+    .filter(Boolean)
+    .join("\n\n");
 
   logger.info("Запрос на Medical Opinion Request", {
     leadId: params.id,
     historyMessages: history.length,
     whatsappMessages: whatsappMessages.length,
-    mediaAssets: mediaAssets.length,
-    mediaAssetsSkippedAsText: allMediaAssets.length - mediaAssets.length,
+    audioAttached: mediaAssets.length,
     documentsTranslated: documents.filter((d) => d.status === "done" && d.include).length,
   });
 

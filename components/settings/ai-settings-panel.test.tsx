@@ -31,12 +31,14 @@ async function mount(fetchImpl: jest.Mock) {
 const okJson = (data: unknown) => ({ ok: true, json: async () => data });
 
 describe("AiSettingsPanel", () => {
-  it("показывает выключенный кэш и пояснение про платный тариф", async () => {
+  it("показывает выключенный кэш; у переключателя есть доступное имя", async () => {
     await mount(jest.fn(async () => okJson({ promptCacheEnabled: false })));
 
     expect(toggle()?.getAttribute("aria-checked")).toBe("false");
     expect(container.textContent).toContain("Сейчас: выключено");
-    expect(container.textContent).toContain("платный тариф");
+    // подпись не ссылается на несуществующий элемент: экранный диктор читает переключатель по имени
+    expect(toggle()?.getAttribute("aria-label")).toBe("Кэшировать инструкцию бота");
+    expect(toggle()?.hasAttribute("aria-labelledby")).toBe(false);
   });
 
   it("по клику отправляет новое значение и показывает «включено»", async () => {

@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { getDocuments, getDossierProfile, getLead } from "@/lib/db";
-import { looksLikeRealName, transliterate } from "@/lib/documents";
 import { prepareDossier } from "@/lib/dossier";
+import { dossierFileName, resolveDossierName } from "@/lib/dossier-name";
 import { buildDossierPdf } from "@/lib/dossier-pdf";
 import { createLogger, newRequestId } from "@/lib/logger";
 
@@ -35,7 +35,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
   });
   if (!parsed.success) return NextResponse.json({ error: "Некорректные параметры" }, { status: 400 });
 
-  const data = prepareDossier(await getDocuments(params.id));
+  const documents = await getDocuments(params.id);
+  const data = prepareDossier(documents);
 
   if (data.sections.length === 0 && data.imaging.length === 0) {
     return NextResponse.json(
@@ -66,8 +67,13 @@ export async function GET(request: Request, { params }: { params: { id: string }
 
   // Что не пришло в запросе — берём из сохранённого профиля досье.
   const profile = await getDossierProfile(params.id);
-  const name =
-    parsed.data.name || profile.name || (looksLikeRealName(lead.name) ? transliterate(lead.name) : "");
+  // Имя: введённое → из профиля → прочитанное на документах → из чата. Пусто остаётся, только если взять неоткуда.
+  const name = resolveDossierName({
+    explicit: parsed.data.name,
+    profileName: profile.name,
+    docs: documents,
+    leadName: lead.name,
+  });
   const pdf = await buildDossierPdf(
     {
       name,
@@ -83,11 +89,10 @@ export async function GET(request: Request, { params }: { params: { id: string }
     bytes: pdf.length,
   });
 
-  const safeName = (name || "patient").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "patient";
   return new NextResponse(new Uint8Array(pdf), {
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `attachment; filename="Dossier_${safeName}.pdf"`,
+      "Content-Disposition": `attachment; filename="${dossierFileName(name)}"`,
       "Cache-Control": "no-store",
     },
   });

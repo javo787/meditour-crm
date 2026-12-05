@@ -1,5 +1,5 @@
 import { buildDocumentsContext, prepareDossier } from "@/lib/dossier";
-import { buildDossierPdf } from "@/lib/dossier-pdf";
+import { buildDossierDefinition, buildDossierPdf } from "@/lib/dossier-pdf";
 import type { PatientDocument } from "@/lib/types";
 
 function doc(over: Partial<PatientDocument>): PatientDocument {
@@ -111,5 +111,23 @@ describe("buildDossierPdf", () => {
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
     expect(pdf.length).toBeGreaterThan(2000);
     expect(pdf.length).toBeLessThan(500_000);
+  });
+});
+
+describe("buildDossierDefinition: имя пациента", () => {
+  const data = prepareDossier([doc({ title: "Blood test", docDate: "14 Mar 2026", translationEn: "ESR: 15 mm/h" })]);
+  type Footer = (page: number, pages: number) => { columns: Array<{ text: string }> };
+  const footerText = (name: string) =>
+    (buildDossierDefinition({ name }, data, new Date("2026-10-13T00:00:00Z")).footer as Footer)(2, 5).columns[0].text;
+
+  it("имя стоит в подвале каждой страницы и в свойствах файла", () => {
+    const def = buildDossierDefinition({ name: "Karimova Madina" }, data, new Date("2026-10-13T00:00:00Z"));
+    expect((def.footer as Footer)(1, 3).columns[0].text).toContain("Karimova Madina");
+    expect(footerText("Karimova Madina")).toContain("Karimova Madina");
+    expect(def.info?.title).toContain("Karimova Madina");
+  });
+
+  it("без имени подвал прежний, без пустых тире", () => {
+    expect(footerText("")).toBe("Meditour HBG – translated medical documents");
   });
 });

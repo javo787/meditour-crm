@@ -167,7 +167,15 @@ export function buildDossierDefinition(
     info: { title: `Patient dossier – ${patient.name || "translated documents"}`, author: "Meditour HBG" },
     footer: (currentPage: number, pageCount: number) => ({
       columns: [
-        { text: "Meditour HBG – translated medical documents", fontSize: 8, color: MUTED, margin: [40, 0, 0, 0] },
+        {
+          // Имя пациента на каждой странице: если страницы разойдутся по разным письмам, они не потеряют владельца.
+          text: patient.name
+            ? `Meditour HBG – ${patient.name} – translated medical documents`
+            : "Meditour HBG – translated medical documents",
+          fontSize: 8,
+          color: MUTED,
+          margin: [40, 0, 0, 0],
+        },
         { text: `Page ${currentPage} of ${pageCount}`, fontSize: 8, color: MUTED, alignment: "right", margin: [0, 0, 40, 0] },
       ],
     }),
