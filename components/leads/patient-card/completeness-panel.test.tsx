@@ -34,7 +34,7 @@ const REPORT: CompletenessReport = {
   patientQuestions: { language: "tg", messages: ["Анализҳои охирин доред?", "Чашми дигар чӣ ҳол дорад?"] },
   generatedAt: "2026-12-05T10:00:00.000Z",
   trigger: "handoff",
-  basis: { messages: 12, documentsRead: 2, documentsPending: 0, photosAttached: 3 },
+  basis: { messages: 12, documentsRead: 2, documentsPending: 0, photosUnread: 3 },
 };
 
 async function mount(props: Partial<React.ComponentProps<typeof CompletenessPanel>> = {}) {
@@ -76,8 +76,22 @@ describe("CompletenessPanel", () => {
     expect(text()).toContain("только на фото");
     expect(text()).toContain("под этот диагноз");
     expect(text()).toContain("необязательно");
-    expect(text()).toContain("по переписке (12) и документам (2), фото из чата: 3");
+    expect(text()).toContain("по переписке (12) и документам (2)");
     expect(button("Проверить заново")).toBeDefined();
+  });
+
+  it("если часть фото из чата не прочитана — подсказывает, что нажать, и не пугает, когда всё прочитано", async () => {
+    await mount({ initialReport: REPORT });
+    expect(text()).toContain("Фото из чата ещё не прочитаны: 3");
+    expect(text()).toContain("«Фото из переписки»");
+
+    await remount({ initialReport: { ...REPORT, basis: { ...REPORT.basis, photosUnread: 0 } } });
+    expect(text()).not.toContain("ещё не прочитаны");
+
+    // отчёты, сохранённые до этой версии, поля не содержат
+    const { photosUnread: _omit, ...legacyBasis } = REPORT.basis;
+    await remount({ initialReport: { ...REPORT, basis: legacyBasis } });
+    expect(text()).not.toContain("ещё не прочитаны");
   });
 
   it("статус каждого пункта доступен и без цвета: есть / неясно / нет", async () => {

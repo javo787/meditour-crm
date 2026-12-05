@@ -61,7 +61,7 @@ export function AiSettingsPanel() {
           type="button"
           role="switch"
           aria-checked={enabled}
-          aria-labelledby="prompt-cache-label"
+          aria-label="Кэшировать инструкцию бота"
           disabled={!settings || busy}
           onClick={toggle}
           className={cn(

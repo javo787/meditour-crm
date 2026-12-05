@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { COMPLETENESS_EVENT } from "@/components/leads/patient-card/completeness-panel";
+import { DOCUMENTS_CHANGED_EVENT } from "@/lib/ui-events";
 import { cn } from "@/lib/utils";
 import type { CaseAssistantMessage } from "@/lib/types";
 
@@ -39,6 +40,8 @@ export function CaseAssistantPanel({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  // Фото из чата ещё читаются: это не ошибка, а просьба подождать, поэтому не красная.
+  const [waitNotice, setWaitNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   async function handleSend(e: FormEvent) {
@@ -47,6 +50,7 @@ export function CaseAssistantPanel({
     if (!text) return;
     setBusy(true);
     setSendError(null);
+    setWaitNotice(null);
     try {
       const res = await fetch(`/api/leads/${leadId}/case-assistant`, {
         method: "POST",
@@ -59,6 +63,10 @@ export function CaseAssistantPanel({
       }
       if (res.ok) {
         setDraft("");
+      } else if (data?.code === "documents-reading") {
+        // Текст остаётся в поле: когда документы будут готовы, его можно отправить как есть.
+        setWaitNotice(data.error);
+        window.dispatchEvent(new CustomEvent(DOCUMENTS_CHANGED_EVENT));
       } else {
         setSendError(data?.error || "Не удалось сгенерировать документ");
       }
@@ -98,8 +106,9 @@ export function CaseAssistantPanel({
         )}
         {messages.length === 0 ? (
           <p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
-            Уже вижу переписку с пациентом в WhatsApp — учту текст и фото/
-            голосовые, которые он присылал. Если нужно что-то ещё (документы,
+            Уже вижу переписку с пациентом в WhatsApp — учту текст и голосовые, а
+            фото сначала прочитаю в «Документах» (один раз) и возьму оттуда
+            готовый перевод. Если нужно что-то ещё (документы,
             которых не было в чате), вставьте их текст сюда сами. Если в
             готовом запросе что-то не так, напишите здесь, что поправить, и
             пришлю новую версию.
@@ -165,6 +174,11 @@ export function CaseAssistantPanel({
             <Sparkles className="h-4 w-4" />
           </Button>
         </form>
+        {waitNotice && (
+          <p role="status" className="text-xs text-amber-700">
+            {waitNotice}
+          </p>
+        )}
         {sendError && <p className="text-xs text-destructive">{sendError}</p>}
       </CardContent>
     </Card>

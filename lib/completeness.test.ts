@@ -15,7 +15,7 @@ import {
 } from "./completeness";
 
 const NOW = new Date("2026-12-05T10:00:00.000Z");
-const BASIS = { messages: 12, documentsRead: 2, documentsPending: 0, photosAttached: 0 };
+const BASIS = { messages: 12, documentsRead: 2, documentsPending: 0, photosUnread: 0 };
 const meta = { trigger: "manual" as const, now: NOW, model: "test-model", basis: BASIS };
 
 // Выдуманные данные: настоящих пациентов в тестах нет.
@@ -257,8 +257,7 @@ describe("buildCompletenessMaterial", () => {
     today: "2026-12-05",
     documentsText: "",
     documentsPending: 0,
-    photosAttached: 0,
-    photosSkipped: 0,
+    photosUnread: 0,
     transcript: "",
   };
 
@@ -292,10 +291,11 @@ describe("buildCompletenessMaterial", () => {
   });
 
   it("предупреждает про документы в обработке и непрочитанные фото", () => {
-    const text = buildCompletenessMaterial({ ...base, documentsPending: 2, photosAttached: 3, photosSkipped: 4 });
+    const text = buildCompletenessMaterial({ ...base, documentsPending: 2, photosUnread: 3 });
     expect(text).toContain('2 document(s) are still being read');
-    expect(text).toContain("3 photo(s) from the chat are attached as images");
-    expect(text).toContain("4 older photo(s) from the chat are not attached");
+    expect(text).toContain("3 photo(s) from the chat have not been read into documents yet");
+    // картинки не прикладываются, поэтому модель не должна думать, что их можно прочитать самой
+    expect(text).not.toMatch(/attached as images|read them yourself/);
   });
 
   it("без особых обстоятельств раздела NOTES нет", () => {

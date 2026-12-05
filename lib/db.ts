@@ -629,11 +629,16 @@ export async function getMediaAssetByMessageId(
 // разом, чтобы передать их в Gemini как есть, а не только текстовым
 // плейсхолдером "(+фото)".
 export async function getMediaAssetsForLead(
-  leadId: string
+  leadId: string,
+  /** Только этот вид: чтобы не поднимать из базы байты картинок, когда нужны одни голосовые. */
+  kind?: "image" | "audio"
 ): Promise<Array<{ messageId: string; kind: "image" | "audio"; mimeType: string; base64: string }>> {
   if (!ObjectId.isValid(leadId)) return [];
   const col = await mediaAssetsCollection();
-  const docs = await col.find({ leadId: new ObjectId(leadId) }).sort({ at: 1 }).toArray();
+  const docs = await col
+    .find({ leadId: new ObjectId(leadId), ...(kind ? { kind } : {}) })
+    .sort({ at: 1 })
+    .toArray();
   return docs.map((doc) => ({
     messageId: doc.messageId.toString(),
     kind: doc.kind,
@@ -903,6 +908,37 @@ export async function importChatPhotosAsDocuments(leadId: string): Promise<{ add
     else added++;
   }
   return { added, skipped };
+}
+
+/**
+ * Фото из переписки, которых ещё нет в «Документах»: ни по ссылке на сообщение, ни по содержимому
+ * (то же изображение, загруженное файлом вручную, считается уже прочитанным). Нужно, чтобы ИИ читал
+ * каждое фото один раз: готовый перевод потом идёт и в запрос врачам, и в PDF, и в проверку полноты.
+ * Возвращает идентификаторы сообщений с этими фото.
+ */
+export async function getUnreadChatPhotoIds(leadId: string): Promise<string[]> {
+  if (!ObjectId.isValid(leadId)) return [];
+  const leadObjectId = new ObjectId(leadId);
+  const docs = await documentsCollection();
+  const media = await mediaAssetsCollection();
+
+  const known = await docs
+    .find({ leadId: leadObjectId }, { projection: { mediaMessageId: 1, sha256: 1 } })
+    .toArray();
+  const linkedMessages = new Set(known.map((d) => d.mediaMessageId?.toString()).filter(Boolean));
+  const knownHashes = new Set(known.map((d) => d.sha256));
+
+  const unread: string[] = [];
+  const cursor = media.find({ leadId: leadObjectId, kind: "image" }).sort({ at: 1 });
+  for await (const asset of cursor) {
+    const messageId = asset.messageId.toString();
+    if (linkedMessages.has(messageId)) continue;
+    // Хэш считаем так же, как при создании документа (createDocument), поэтому совпадение точное.
+    const bytes = Buffer.from(asset.data.buffer, asset.data.byteOffset, asset.data.length);
+    if (knownHashes.has(createHash("sha256").update(bytes).digest("hex"))) continue;
+    unread.push(messageId);
+  }
+  return unread;
 }
 
 export async function getDocumentFile(

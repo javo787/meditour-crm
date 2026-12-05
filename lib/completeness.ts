@@ -40,8 +40,12 @@ export interface CompletenessReport {
   generatedAt: string;
   trigger: CompletenessTrigger;
   model?: string;
-  /** На чём основана проверка — чтобы было видно, чего модель ещё не видела. */
-  basis: { messages: number; documentsRead: number; documentsPending: number; photosAttached: number };
+  /**
+   * На чём основана проверка — чтобы было видно, чего модель ещё не видела.
+   * photosUnread — фото из чата, которых не было в «Документах» (их никто не прочитал); у отчётов,
+   * сохранённых раньше, поля нет.
+   */
+  basis: { messages: number; documentsRead: number; documentsPending: number; photosUnread?: number };
 }
 
 interface BaseItemDef {
@@ -376,9 +380,8 @@ export interface MaterialInput {
   /** Переводы документов (buildDocumentsContext), пусто если документов нет. */
   documentsText: string;
   documentsPending: number;
-  photosAttached: number;
-  /** Фото из чата, которые не вошли в запрос (берём только самые свежие). */
-  photosSkipped: number;
+  /** Фото из чата, которые ещё не разобраны в «Документах»: к запросу они не прикладываются. */
+  photosUnread: number;
   transcript: string;
 }
 
@@ -404,11 +407,8 @@ export function buildCompletenessMaterial(input: MaterialInput): string {
   if (input.documentsPending > 0) {
     notes.push(`${input.documentsPending} document(s) are still being read and are not in the text above: mark items that depend on them as "unclear", not "missing".`);
   }
-  if (input.photosAttached > 0) {
-    notes.push(`${input.photosAttached} photo(s) from the chat are attached as images; they have not been read into documents yet, so read them yourself.`);
-  }
-  if (input.photosSkipped > 0) {
-    notes.push(`${input.photosSkipped} older photo(s) from the chat are not attached: mark items that may be on them as "unclear".`);
+  if (input.photosUnread > 0) {
+    notes.push(`${input.photosUnread} photo(s) from the chat have not been read into documents yet and are not in the text above: mark items that may be on them as "unclear", not "missing".`);
   }
   if (notes.length > 0) parts.push(`# NOTES\n${notes.join("\n")}`);
 

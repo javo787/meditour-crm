@@ -23,14 +23,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageLightbox } from "@/components/leads/patient-card/image-lightbox";
-import {
-  crossDocumentWarnings,
-  groupDocuments,
-  languageName,
-  looksLikeRealName,
-  suggestProfile,
-  transliterate,
-} from "@/lib/documents";
+import { crossDocumentWarnings, groupDocuments, languageName, suggestProfile } from "@/lib/documents";
+import { dossierFileName, fileNameFromDisposition, resolveDossierName, suggestNameFromDocuments } from "@/lib/dossier-name";
+import { DOCUMENTS_CHANGED_EVENT } from "@/lib/ui-events";
 import type { DocumentCategory, DocumentStatus, DossierProfile, PatientDocument } from "@/lib/types";
 
 const STATUS_LABEL: Record<DocumentStatus, string> = {
@@ -89,9 +84,12 @@ export function DocumentsPanel({
   const [docs, setDocs] = useState(initialDocuments);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [name, setName] = useState(
-    initialProfile.name || (looksLikeRealName(leadName) ? transliterate(leadName) : "")
+  const [name, setName] = useState(() =>
+    resolveDossierName({ profileName: initialProfile.name, docs: initialDocuments, leadName })
   );
+  // Если координатор сам правил поле имени, подсказки из документов его больше не перезаписывают.
+  const nameTouched = useRef(false);
+  const profileHasName = useRef(Boolean(initialProfile.name?.trim()));
   const [dob, setDob] = useState(initialProfile.dob ?? "");
   const [gender, setGender] = useState<"" | "Male" | "Female">(initialProfile.gender ?? "");
   const [selected, setSelected] = useState<string[]>([]); // в порядке выбора: первый — начало документа
@@ -100,6 +98,7 @@ export function DocumentsPanel({
   const groups = useMemo(() => groupDocuments(docs), [docs]);
   const crossWarnings = useMemo(() => crossDocumentWarnings(docs), [docs]);
   const suggestion = useMemo(() => suggestProfile(docs), [docs]);
+  const suggestedName = useMemo(() => suggestNameFromDocuments(docs), [docs]);
 
   const inProgress = docs.some((d) => d.status === "pending" || d.status === "processing");
   const includedGroups = groups.filter(
@@ -118,6 +117,13 @@ export function DocumentsPanel({
     }
   }, [leadId]);
 
+  // Другая панель (запрос врачам) поставила фото из чата на чтение — подхватываем их и начинаем следить.
+  useEffect(() => {
+    const onChanged = () => void refresh();
+    window.addEventListener(DOCUMENTS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(DOCUMENTS_CHANGED_EVENT, onChanged);
+  }, [refresh]);
+
   const saveProfile = useCallback(
     (next: { name: string; dob: string; gender: "" | "Male" | "Female" }) => {
       void fetch(`/api/leads/${leadId}/dossier/profile`, {
@@ -128,6 +134,17 @@ export function DocumentsPanel({
     },
     [leadId]
   );
+
+  // Имя, которое прочитано на документах, подставляется в пустое поле, пока координатор его не трогал:
+  // иначе PDF называется «Dossier_patient». Пока в профиле досье имени нет, сохраняем туда это имя:
+  // следующие документы читаются уже с ним.
+  useEffect(() => {
+    if (profileHasName.current || nameTouched.current || !suggestedName) return;
+    const next = name || suggestedName;
+    setName(next);
+    profileHasName.current = true;
+    saveProfile({ name: next, dob, gender });
+  }, [suggestedName, name, dob, gender, saveProfile]);
 
   // Дата рождения и пол, которые модель прочитала на документах, подставляются
   // в пустые поля (самое частое значение, минимум из двух документов).
@@ -275,7 +292,8 @@ export function DocumentsPanel({
       const url = URL.createObjectURL(await res.blob());
       const link = document.createElement("a");
       link.href = url;
-      link.download = `Dossier_${(name.trim() || "patient").replace(/[^A-Za-z0-9]+/g, "_")}.pdf`;
+      // Имя файла выбирает сервер: он знает и профиль, и документы, и имя из чата.
+      link.download = fileNameFromDisposition(res.headers.get("Content-Disposition")) ?? dossierFileName(name.trim());
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch {
@@ -377,8 +395,14 @@ export function DocumentsPanel({
                 Имя латиницей (как в паспорте)
                 <Input
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  onBlur={() => saveProfile({ name, dob, gender })}
+                  onChange={(e) => {
+                    nameTouched.current = true;
+                    setName(e.target.value);
+                  }}
+                  onBlur={() => {
+                    if (name.trim()) profileHasName.current = true;
+                    saveProfile({ name, dob, gender });
+                  }}
                   placeholder="Rahimov Izatullo"
                 />
               </label>

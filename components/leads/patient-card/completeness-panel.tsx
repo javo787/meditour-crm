@@ -147,11 +147,16 @@ export function CompletenessPanel({
               <p className="text-xs text-muted-foreground">
                 {mounted && <>Проверено {format(new Date(report.generatedAt), "d MMM, HH:mm", { locale: ru })} · </>}
                 по переписке ({report.basis.messages}) и документам ({report.basis.documentsRead})
-                {report.basis.photosAttached > 0 && <>, фото из чата: {report.basis.photosAttached}</>}
               </p>
               {report.basis.documentsPending > 0 && (
                 <p className="text-xs text-amber-700">
                   Документов в обработке: {report.basis.documentsPending}. Проверьте заново, когда они будут разобраны.
+                </p>
+              )}
+              {(report.basis.photosUnread ?? 0) > 0 && (
+                <p className="text-xs text-amber-700">
+                  Фото из чата ещё не прочитаны: {report.basis.photosUnread}. Нажмите «Фото из переписки» в блоке
+                  «Документы», дождитесь «готово» и проверьте заново.
                 </p>
               )}
               {stale && (
