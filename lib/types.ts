@@ -52,6 +52,41 @@ export interface Lead {
   // автоматически, когда пациент пишет снова (см. addMessage в lib/db.ts), и
   // когда координатор вручную назначает новую дату касания.
   noResponse?: boolean;
+  // Задача «позвонить» после ответа клиники (см. lib/call-plan.ts). Срок звонка — это сам nextTouch
+  // лида, а здесь только зачем звоним и какая это попытка.
+  callPlan?: CallPlan;
+}
+
+// Исходы звонка координатора: от них зависят следующий шаг, этап и дата следующего касания.
+export type CallOutcome = "ready" | "thinking" | "needs_info" | "callback" | "no_answer" | "declined";
+
+// after_estimate — первый звонок после отправки ответа клиники; followup — по итогам прошлого звонка;
+// callback — пациент попросил перезвонить; retry — повтор после недозвона.
+export type CallPurpose = "after_estimate" | "followup" | "callback" | "retry";
+
+export interface CallPlan {
+  purpose: CallPurpose;
+  /** Какая это попытка в текущей серии (1 — первая; растёт только после недозвона). */
+  attempt: number;
+  /** Что сделать на этом звонке: «Вернуться с ответами на вопросы пациента». */
+  note?: string;
+  /** Когда план создан: им же помечается тема звонка и защита от двойной записи итога. */
+  createdAt: string;
+  /** Для какого значения nextTouch уже отправлено напоминание в Telegram. */
+  remindedFor?: string;
+}
+
+export interface CallLog {
+  id: string;
+  leadId: string;
+  at: string; // ISO datetime записи итога
+  attempt: number;
+  outcome: CallOutcome;
+  summary: string;
+  objections: string[];
+  /** Назначенное следующее касание после этого звонка (нет — если лид закрыт). */
+  nextTouch?: string;
+  nextNote?: string;
 }
 
 export interface MessageTranscript {

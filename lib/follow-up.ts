@@ -38,6 +38,9 @@ const STEPS: { step: number; afterDays: number; text: string | null }[] = [
   { step: 4, afterDays: 10, text: null }, // эскалация — пациенту ничего не шлём
 ];
 
+// Самый поздний шаг каденции, который что-то пишет пациенту (шаг-эскалация текста не имеет).
+const LAST_MESSAGE_STEP = Math.max(...STEPS.filter((s) => s.text !== null).map((s) => s.step));
+
 function daysSince(iso: string): number {
   return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
 }
@@ -71,7 +74,10 @@ export async function runFollowUpCheck(lead: Lead): Promise<FollowUpResult> {
 
   const anchor = last?.at ?? lead.estimateSentAt;
   const days = daysSince(anchor);
-  const doneStep = lead.followUpStep ?? 0;
+  // Когда у лида есть задача «позвонить» (см. lib/call-plan.ts), с пациентом говорит координатор:
+  // автоматические сообщения «остались вопросы?» после звонка выглядели бы нелепо. Пропускаем их,
+  // но эскалацию через 10 дней тишины оставляем как страховку.
+  const doneStep = lead.callPlan ? Math.max(lead.followUpStep ?? 0, LAST_MESSAGE_STEP) : lead.followUpStep ?? 0;
   const next = STEPS.find((s) => s.step > doneStep && days >= s.afterDays);
   if (!next) return "skipped";
 

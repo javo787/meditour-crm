@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   ChevronDown,
   MessageSquare,
+  Phone,
   Sun,
   Undo2,
   XCircle,
@@ -32,6 +33,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { callPurposeLabel } from "@/lib/call-plan";
 import { NEXT_TOUCH_PRESETS, describeRelativeDay, presetDate, toNextTouchIso } from "@/lib/next-touch";
 import { STAGE_STYLES, stageLabel } from "@/lib/status";
 import { groupTouches, touchBucket, type TouchBucket } from "@/lib/touches";
@@ -457,6 +459,28 @@ function Stat({
   );
 }
 
+/** Метка «нужно позвонить»: зачем звоним; в обычном режиме ведёт сразу к теме разговора в карточке. */
+export function CallChip({ lead, selecting }: { lead: Lead; selecting: boolean }) {
+  if (!lead.callPlan) return null;
+  const className =
+    "inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
+  const content = (
+    <>
+      <Phone className="h-3 w-3" aria-hidden />
+      {callPurposeLabel(lead.callPlan)}
+    </>
+  );
+  if (selecting) return <span className={className}>{content}</span>;
+  return (
+    <Link
+      href={`/dashboard/leads/${lead.id}#call`}
+      className={cn(className, "hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")}
+    >
+      {content}
+    </Link>
+  );
+}
+
 function TouchRow({
   lead,
   now,
@@ -528,6 +552,7 @@ function TouchRow({
               {stageLabel(lead.stage)}
             </span>
             <WaitingBadge lead={lead} />
+            {lead.callPlan && <CallChip lead={lead} selecting={selecting} />}
             {lead.diagnosis && (
               <span className="max-w-full truncate text-xs text-muted-foreground">
                 {lead.diagnosis}

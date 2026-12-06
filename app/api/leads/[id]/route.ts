@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { planAfterEstimate } from "@/lib/call-plan";
 import { addMessage, getLead, updateLead, updateTeamSettings } from "@/lib/db";
 import { sendDay0 } from "@/lib/follow-up";
 import { isUnassigned } from "@/lib/team";
@@ -65,11 +66,23 @@ export async function PATCH(
   const reviveByNextTouch =
     parsed.data.nextTouch !== undefined && parsed.data.noResponse === undefined;
 
+  // Ответ клиники отправлен пациенту: через день координатору звонить. Срок звонка — это касание лида
+  // (его видно в «Касаниях» и в числе на меню); явную дату из того же запроса не перебиваем.
+  const now = new Date();
+  const call = enteringEstimateSent ? planAfterEstimate(now) : null;
+
   const lead = await updateLead(params.id, {
     ...parsed.data,
     ...(reviveByNextTouch ? { noResponse: false } : {}),
     ...(enteringEstimateSent
-      ? { estimateSentAt: new Date().toISOString(), followUpStep: 0 }
+      ? { estimateSentAt: now.toISOString(), followUpStep: 0 }
+      : {}),
+    ...(call
+      ? {
+          callPlan: call.plan,
+          ...(parsed.data.nextTouch === undefined ? { nextTouch: call.nextTouch } : {}),
+          ...(parsed.data.noResponse === undefined ? { noResponse: false } : {}),
+        }
       : {}),
   });
   if (!lead) {
