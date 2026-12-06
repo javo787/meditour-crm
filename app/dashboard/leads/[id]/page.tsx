@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 
 import {
+  getCallLogs,
   getCaseAssistantMessages,
   getCompletenessReport,
   getDocuments,
@@ -10,7 +11,9 @@ import {
   getLead,
   getMessages,
 } from "@/lib/db";
+import { getBriefForDisplay } from "@/lib/call-brief-service";
 import { AnamnesisPanel } from "@/components/leads/patient-card/anamnesis-panel";
+import { CallPanel } from "@/components/leads/patient-card/call-panel";
 import { CaseAssistantPanel } from "@/components/leads/patient-card/case-assistant-panel";
 import { ChatPanel } from "@/components/leads/patient-card/chat-panel";
 import { CompletenessPanel } from "@/components/leads/patient-card/completeness-panel";
@@ -26,11 +29,13 @@ export default async function LeadDetailPage({ params }: { params: { id: string 
   if (!lead) notFound();
   const messages = await getMessages(params.id);
   const caseAssistantMessages = await getCaseAssistantMessages(params.id);
-  const [documents, dossierProfile, completeness] = await Promise.all([
+  const [documents, dossierProfile, completeness, callLogs] = await Promise.all([
     getDocuments(params.id),
     getDossierProfile(params.id),
     getCompletenessReport(params.id),
+    getCallLogs(params.id),
   ]);
+  const callBrief = await getBriefForDisplay(lead, callLogs);
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-5">
@@ -54,6 +59,15 @@ export default async function LeadDetailPage({ params }: { params: { id: string 
               <PhoneLink phone={lead.phone} className="h-6 w-6 text-primary hover:bg-primary/10 hover:text-primary" />
             </div>
           </div>
+          <CallPanel
+            leadId={lead.id}
+            stage={lead.stage}
+            noResponse={lead.noResponse}
+            initialPlan={lead.callPlan ?? null}
+            initialNextTouch={lead.nextTouch}
+            initialBrief={callBrief}
+            initialLogs={callLogs}
+          />
           <AnamnesisPanel lead={lead} />
           <DocumentsPanel
             leadId={lead.id}

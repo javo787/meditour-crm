@@ -4,12 +4,15 @@ import { ObjectId, type Collection, type Filter } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { createLogger } from "@/lib/logger";
 import { withKeyLock } from "@/lib/keyed-lock";
+import type { CallBrief } from "@/lib/call-brief";
 import type { CompletenessReport } from "@/lib/completeness";
 import { ECHO_WINDOW_MS, findEchoMatch } from "@/lib/outgoing-echo";
 import { applyTeamPatch, UNASSIGNED, type TeamPatch, type TeamSettings } from "@/lib/team";
 import { DEFAULT_CRM_TIMEZONE, endOfDayInZone } from "@/lib/touches";
 import { isMostlyIllegible, MAX_DOCUMENT_ATTEMPTS } from "@/lib/documents";
 import type {
+  CallLog,
+  CallPlan,
   CaseAssistantMessage,
   CaseAssistantRole,
   ChatMessage,
@@ -54,6 +57,7 @@ interface LeadDoc {
   lastMessageFrom?: MessageSender;
   lastMessageAt?: string;
   noResponse?: boolean;
+  callPlan?: CallPlan;
 }
 
 interface MessageDoc {
@@ -153,6 +157,7 @@ function toLead(doc: LeadDoc): Lead {
     lastMessageFrom: doc.lastMessageFrom,
     lastMessageAt: doc.lastMessageAt,
     noResponse: doc.noResponse,
+    callPlan: doc.callPlan,
   };
 }
 
@@ -383,6 +388,7 @@ export async function updateLead(
       | "anamnesis"
       | "tags"
       | "noResponse"
+      | "callPlan"
     >
   >
 ): Promise<Lead | undefined> {
@@ -1245,4 +1251,88 @@ export async function getMessageById(messageId: string): Promise<ChatMessage | n
   const col = await messagesCollection();
   const doc = await col.findOne({ _id: new ObjectId(messageId) });
   return doc ? toMessage(doc) : null;
+}
+
+// ── Звонок после ответа клиники (lib/call-plan.ts) ──────────────────────────
+
+/** Меняет или снимает задачу «позвонить». null убирает поле целиком (updateLead так не умеет). */
+export async function setCallPlan(leadId: string, plan: CallPlan | null): Promise<Lead | undefined> {
+  if (!ObjectId.isValid(leadId)) return undefined;
+  const col = await leadsCollection();
+  const doc = await col.findOneAndUpdate(
+    { _id: new ObjectId(leadId) },
+    plan ? { $set: { callPlan: plan } } : { $unset: { callPlan: "" } },
+    { returnDocument: "after" }
+  );
+  return doc ? toLead(doc as LeadDoc) : undefined;
+}
+
+/** Помечает, что напоминание о звонке для этой даты касания уже отправлено (чтобы не слать его снова). */
+export async function markCallReminded(leadId: string, nextTouch: string): Promise<void> {
+  if (!ObjectId.isValid(leadId)) return;
+  const col = await leadsCollection();
+  await col.updateOne({ _id: new ObjectId(leadId), callPlan: { $exists: true } }, { $set: { "callPlan.remindedFor": nextTouch } });
+}
+
+/** Активные лиды с задачей «позвонить», срок которой сегодня или раньше. */
+export async function getLeadsWithDueCalls(cutoff: Date): Promise<Lead[]> {
+  const col = await leadsCollection();
+  const docs = await col
+    .find({
+      callPlan: { $exists: true },
+      stage: { $nin: ["won", "declined"] },
+      noResponse: { $ne: true },
+      nextTouch: { $lte: cutoff.toISOString() },
+    })
+    .sort({ nextTouch: 1 })
+    .toArray();
+  return docs.map(toLead);
+}
+
+interface CallLogDoc extends Omit<CallLog, "id" | "leadId"> {
+  _id: ObjectId;
+  leadId: ObjectId;
+}
+
+async function callLogsCollection(): Promise<Collection<CallLogDoc>> {
+  const db = await getDb();
+  return db.collection<CallLogDoc>("CallLogs");
+}
+
+function toCallLog(doc: CallLogDoc): CallLog {
+  const { _id, leadId, ...rest } = doc;
+  return { id: _id.toString(), leadId: leadId.toString(), ...rest };
+}
+
+export async function addCallLog(leadId: string, entry: Omit<CallLog, "id" | "leadId">): Promise<CallLog> {
+  const col = await callLogsCollection();
+  const doc = { leadId: new ObjectId(leadId), ...entry };
+  const result = await col.insertOne(doc as CallLogDoc);
+  return toCallLog({ _id: result.insertedId, ...doc });
+}
+
+/** Итоги звонков, от новых к старым. */
+export async function getCallLogs(leadId: string, limit = 20): Promise<CallLog[]> {
+  if (!ObjectId.isValid(leadId)) return [];
+  const col = await callLogsCollection();
+  const docs = await col.find({ leadId: new ObjectId(leadId) }).sort({ at: -1 }).limit(limit).toArray();
+  return docs.map(toCallLog);
+}
+
+interface CallBriefDoc {
+  _id: ObjectId;
+  brief: CallBrief;
+}
+
+export async function getSavedCallBrief(leadId: string): Promise<CallBrief | null> {
+  if (!ObjectId.isValid(leadId)) return null;
+  const db = await getDb();
+  const doc = await db.collection<CallBriefDoc>("CallBriefs").findOne({ _id: new ObjectId(leadId) });
+  return doc?.brief ?? null;
+}
+
+export async function saveCallBrief(leadId: string, brief: CallBrief): Promise<void> {
+  if (!ObjectId.isValid(leadId)) return;
+  const db = await getDb();
+  await db.collection<CallBriefDoc>("CallBriefs").updateOne({ _id: new ObjectId(leadId) }, { $set: { brief } }, { upsert: true });
 }

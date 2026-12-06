@@ -11,7 +11,7 @@ const log = createLogger("telegram");
 // Настройка: TELEGRAM_BOT_TOKEN (из @BotFather) и TELEGRAM_CHAT_ID (число, можно
 // несколько через запятую). Пока переменных нет, функции молча ничего не делают.
 
-export type AlertKind = "handoff" | "escalation" | "test";
+export type AlertKind = "handoff" | "escalation" | "call_due" | "test";
 
 export interface AlertLead {
   id: string;
@@ -32,12 +32,14 @@ interface UrlButton {
 const TITLES: Record<AlertKind, string> = {
   handoff: "🔔 Нужен координатор",
   escalation: "⏰ Лид давно без ответа",
+  call_due: "📞 Пора позвонить",
   test: "✅ Проверка Telegram",
 };
 
 const REASONS: Record<AlertKind, string> = {
   handoff: "ИИ передал диалог координатору и поставлен на паузу.",
   escalation: "Нет ответа 10+ дней после сметы. ИИ на паузе, нужен координатор.",
+  call_due: "Срок звонка пришёл. Тема разговора уже в карточке лида.",
   test: "Это проверочное сообщение. Кнопка ниже открывает WhatsApp-чат этого лида.",
 };
 

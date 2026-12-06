@@ -35,6 +35,17 @@ describe("links", () => {
   });
 });
 
+describe("buildAlert: напоминание о звонке", () => {
+  it("называет только лида и причину, с кнопками WhatsApp и CRM", () => {
+    const { text, buttons } = buildAlert("call_due", LEAD, "https://example.com/dashboard/leads/lead1");
+    expect(text).toContain("Пора позвонить");
+    expect(text).toContain("Рахимов Изатулло");
+    expect(text).toContain("Тема разговора уже в карточке лида");
+    expect(text).not.toContain("992");
+    expect(buttons).toHaveLength(2);
+  });
+});
+
 describe("buildAlert", () => {
   it("has a WhatsApp button for the lead's chat and a CRM button", () => {
     const { text, buttons } = buildAlert("handoff", LEAD, "https://example.com/dashboard/leads/lead1");

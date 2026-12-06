@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getLeads } from "@/lib/db";
+import { runCallReminders } from "@/lib/call-reminders";
 import { runFollowUpCheck } from "@/lib/follow-up";
 import { createLogger } from "@/lib/logger";
 
@@ -38,5 +39,11 @@ export async function GET(request: Request) {
   }
 
   log.info("прогон каденции follow-up завершён", results);
-  return NextResponse.json({ ok: true, ...results });
+
+  // Напоминания о звонках идут тем же ежедневным запуском; их сбой не должен скрывать итог каденции.
+  const calls = await runCallReminders().catch((err) => {
+    log.error("напоминания о звонках не выполнены", { message: err instanceof Error ? err.message : String(err) });
+    return null;
+  });
+  return NextResponse.json({ ok: true, ...results, calls });
 }
