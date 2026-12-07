@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import plugin from "tailwindcss/plugin";
 
 const config: Config = {
   darkMode: ["class"],
@@ -82,6 +83,14 @@ const config: Config = {
       },
     },
   },
-  plugins: [require("tailwindcss-animate")],
+  plugins: [
+    require("tailwindcss-animate"),
+    // Левое меню свёрнуто: атрибут ставит lib/sidebar-pref.ts (скрипт в <head> и кнопка в шапке).
+    plugin(({ addVariant }) => {
+      addVariant("sidebar-collapsed", "html[data-sidebar=collapsed] &");
+      // Правая панель карточки лида скрыта: атрибут ставит lib/lead-workspace.ts.
+      addVariant("rail-closed", "html[data-lead-rail=closed] &");
+    }),
+  ],
 };
 export default config;

@@ -1,6 +1,4 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
 
 import {
   getCallLogs,
@@ -12,6 +10,7 @@ import {
   getMessages,
 } from "@/lib/db";
 import { getBriefForDisplay } from "@/lib/call-brief-service";
+import { isCallDue } from "@/lib/call-plan";
 import { AnamnesisPanel } from "@/components/leads/patient-card/anamnesis-panel";
 import { CallPanel } from "@/components/leads/patient-card/call-panel";
 import { CaseAssistantPanel } from "@/components/leads/patient-card/case-assistant-panel";
@@ -21,8 +20,8 @@ import { DocumentsPanel } from "@/components/leads/patient-card/documents-panel"
 import { NotesPanel } from "@/components/leads/patient-card/notes-panel";
 import { StagePanel } from "@/components/leads/patient-card/stage-panel";
 import { TagsPanel } from "@/components/leads/patient-card/tags-panel";
-import { PhoneLink } from "@/components/leads/phone-link";
-import { WaitingBadge } from "@/components/leads/waiting-badge";
+import { LeadHeader } from "@/components/leads/lead-header";
+import { LeadWorkspace, type TabBadge } from "@/components/leads/lead-workspace";
 
 export default async function LeadDetailPage({ params }: { params: { id: string } }) {
   const lead = await getLead(params.id);
@@ -37,61 +36,63 @@ export default async function LeadDetailPage({ params }: { params: { id: string 
   ]);
   const callBrief = await getBriefForDisplay(lead, callLogs);
 
-  return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-5">
-      <Link
-        href="/dashboard/leads"
-        className="flex w-fit items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        К списку лидов
-      </Link>
+  const missing = completeness?.missingRequired ?? [];
+  const badges: Partial<Record<"overview" | "chat" | "documents" | "request", TabBadge>> = {
+    overview: isCallDue(lead, new Date()) ? { dot: true, tone: "alert", label: "пора звонить" } : undefined,
+    chat: messages.length > 0 ? { count: messages.length, label: "сообщений" } : undefined,
+    documents: documents.length > 0 ? { count: documents.length, label: "документов" } : undefined,
+    request: missing.length > 0 ? { count: missing.length, tone: "warn", label: "не хватает обязательного" } : undefined,
+  };
 
-      <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1fr_340px]">
-        <div className="flex flex-col gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg font-semibold tracking-tight">{lead.name}</h1>
-              <WaitingBadge lead={lead} />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <p className="text-sm text-muted-foreground">{lead.phone}</p>
-              <PhoneLink phone={lead.phone} className="h-6 w-6 text-primary hover:bg-primary/10 hover:text-primary" />
-            </div>
-          </div>
-          <CallPanel
-            leadId={lead.id}
-            stage={lead.stage}
-            noResponse={lead.noResponse}
-            initialPlan={lead.callPlan ?? null}
-            initialNextTouch={lead.nextTouch}
-            initialBrief={callBrief}
-            initialLogs={callLogs}
-          />
-          <AnamnesisPanel lead={lead} />
-          <DocumentsPanel
-            leadId={lead.id}
-            leadName={lead.name}
-            initialDocuments={documents}
-            initialProfile={dossierProfile}
-          />
-          <CompletenessPanel leadId={lead.id} initialReport={completeness} lastMessageAt={lead.lastMessageAt} />
-          <ChatPanel
-            leadId={lead.id}
-            initialMessages={messages}
-            initialAiPaused={lead.aiPaused}
-          />
-        </div>
-        <div className="flex flex-col gap-4">
-          <StagePanel lead={lead} />
-          <TagsPanel leadId={lead.id} initialTags={lead.tags} />
-          <NotesPanel leadId={lead.id} initialNotes={lead.notes} />
-          <CaseAssistantPanel
-            leadId={lead.id}
-            initialMessages={caseAssistantMessages}
-            initialMissing={completeness?.missingRequired ?? []}
-          />
-        </div>
+  return (
+    <div data-lead-scroll className="h-full overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-[1400px] flex-col gap-4 p-4 sm:p-5">
+        <LeadHeader lead={lead} />
+        <LeadWorkspace
+          badges={badges}
+          panels={{
+            overview: (
+              <>
+                <CallPanel
+                  leadId={lead.id}
+                  stage={lead.stage}
+                  noResponse={lead.noResponse}
+                  initialPlan={lead.callPlan ?? null}
+                  initialNextTouch={lead.nextTouch}
+                  initialBrief={callBrief}
+                  initialLogs={callLogs}
+                />
+                <AnamnesisPanel lead={lead} />
+              </>
+            ),
+            chat: <ChatPanel leadId={lead.id} initialMessages={messages} initialAiPaused={lead.aiPaused} />,
+            documents: (
+              <>
+                <DocumentsPanel
+                  leadId={lead.id}
+                  leadName={lead.name}
+                  initialDocuments={documents}
+                  initialProfile={dossierProfile}
+                />
+                <CompletenessPanel leadId={lead.id} initialReport={completeness} lastMessageAt={lead.lastMessageAt} />
+              </>
+            ),
+            request: (
+              <CaseAssistantPanel
+                leadId={lead.id}
+                initialMessages={caseAssistantMessages}
+                initialMissing={missing}
+              />
+            ),
+          }}
+          rail={
+            <>
+              <StagePanel lead={lead} />
+              <TagsPanel leadId={lead.id} initialTags={lead.tags} />
+              <NotesPanel leadId={lead.id} initialNotes={lead.notes} />
+            </>
+          }
+        />
       </div>
     </div>
   );

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { endOfDay, format } from "date-fns";
 import { ru } from "date-fns/locale";
-import { AlertTriangle, Check, ChevronDown, ChevronUp, MessageCircleQuestion, Phone, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronUp, ClipboardPen, MessageCircleQuestion, Phone, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -91,6 +91,8 @@ export function CallPanel({
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<SavedNotice | null>(null);
   const [historyAll, setHistoryAll] = useState(false);
+  // Форма итога раскрыта, когда звонить пора; раньше срока она свёрнута в одну кнопку и не растягивает карточку.
+  const [formOpen, setFormOpen] = useState<boolean | null>(null);
 
   // «Сегодня» и даты считаем после монтирования: часовой пояс сервера и браузера может различаться.
   const [now, setNow] = useState<Date | null>(null);
@@ -223,6 +225,7 @@ export function CallPanel({
       setNoResponse(false);
       if (typeof data.nextTouch === "string") setNextTouch(data.nextTouch);
       resetForm();
+      setFormOpen(false);
       // Тема для нового плана строится на сервере (с учётом только что записанного итога).
       if (data.plan) void reload();
       else setBrief(null);
@@ -267,10 +270,11 @@ export function CallPanel({
   const step = outcome ? suggestNextStep(outcome, plan?.attempt ?? 1) : null;
   const showBrief = Boolean(plan && brief);
   const briefExpanded = briefOpen ?? due;
+  const formExpanded = formOpen ?? due;
   const visibleLogs = historyAll ? logs : logs.slice(0, HISTORY_VISIBLE);
 
   return (
-    <Card id="call" className="scroll-mt-4">
+    <Card id="call" className="scroll-mt-16">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="flex items-center gap-2">
           <Phone className="h-4 w-4" />
@@ -442,162 +446,183 @@ export function CallPanel({
             )}
 
             <section aria-label="Итог звонка" className="flex flex-col gap-3">
-              <p id="call-outcome-label" className="font-medium">
-                Чем закончился звонок?
-              </p>
-              <div role="radiogroup" aria-labelledby="call-outcome-label" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {CALL_OUTCOMES.map((o) => {
-                  const selected = outcome === o.id;
-                  return (
-                    <button
-                      key={o.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      onClick={() => {
-                        setOutcome(o.id);
-                        setError(null);
-                      }}
-                      className={cn(
-                        "flex min-h-14 flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        selected ? "border-primary bg-primary/5" : "border-border hover:bg-secondary/50"
-                      )}
-                    >
-                      <span className="font-medium">{o.label}</span>
-                      <span className="text-xs text-muted-foreground">{o.hint}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {outcome && (
+              {!formExpanded ? (
+                <Button
+                  variant="outline"
+                  size="lg"
+                  onClick={() => setFormOpen(true)}
+                  className="w-full gap-2 sm:w-auto sm:self-start"
+                >
+                  <ClipboardPen className="h-4 w-4" aria-hidden />
+                  Записать итог звонка
+                </Button>
+              ) : (
                 <>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="call-summary" className="text-xs text-muted-foreground">
-                      О чём договорились
-                    </Label>
-                    <Textarea
-                      id="call-summary"
-                      value={summary}
-                      onChange={(e) => setSummary(e.target.value)}
-                      maxLength={2000}
-                      rows={3}
-                      placeholder="Что сказал пациент, что пообещали, что нужно сделать до следующего звонка"
-                    />
+                  <div className="flex items-center justify-between gap-2">
+                    <p id="call-outcome-label" className="font-medium">
+                      Чем закончился звонок?
+                    </p>
+                    {!due && (
+                      <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => setFormOpen(false)}>
+                        Свернуть
+                      </Button>
+                    )}
+                  </div>
+                  <div role="radiogroup" aria-labelledby="call-outcome-label" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {CALL_OUTCOMES.map((o) => {
+                      const selected = outcome === o.id;
+                      return (
+                        <button
+                          key={o.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => {
+                            setOutcome(o.id);
+                            setError(null);
+                          }}
+                          className={cn(
+                            "flex min-h-14 flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            selected ? "border-primary bg-primary/5" : "border-border hover:bg-secondary/50"
+                          )}
+                        >
+                          <span className="font-medium">{o.label}</span>
+                          <span className="text-xs text-muted-foreground">{o.hint}</span>
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  {outcome !== "no_answer" && (
-                    <div className="flex flex-col gap-1.5">
-                      <p id="call-objections-label" className="text-xs text-muted-foreground">
-                        Возражения пациента
-                      </p>
-                      <div role="group" aria-labelledby="call-objections-label" className="flex flex-wrap gap-2">
-                        {CALL_OBJECTIONS.map((o) => {
-                          const on = objections.includes(o.id);
-                          return (
-                            <button
-                              key={o.id}
-                              type="button"
-                              aria-pressed={on}
-                              onClick={() => toggleObjection(o.id)}
-                              className={cn(
-                                "min-h-9 rounded-full border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                on ? "border-primary bg-primary/10 font-medium text-primary" : "border-border hover:bg-secondary/50"
-                              )}
-                            >
-                              {o.label}
-                            </button>
-                          );
-                        })}
+                  {outcome && (
+                    <>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="call-summary" className="text-xs text-muted-foreground">
+                          О чём договорились
+                        </Label>
+                        <Textarea
+                          id="call-summary"
+                          value={summary}
+                          onChange={(e) => setSummary(e.target.value)}
+                          maxLength={2000}
+                          rows={3}
+                          placeholder="Что сказал пациент, что пообещали, что нужно сделать до следующего звонка"
+                        />
                       </div>
-                    </div>
-                  )}
 
-                  {outcome === "declined" ? (
-                    <div className="flex flex-col gap-1.5">
-                      <Label htmlFor="call-declined-reason" className="text-xs text-muted-foreground">
-                        Причина отказа
-                      </Label>
-                      <Input
-                        id="call-declined-reason"
-                        value={declinedReason}
-                        onChange={(e) => setDeclinedReason(e.target.value)}
-                        maxLength={500}
-                        placeholder="Например: дорого, выбрали другую клинику…"
-                      />
-                      <p className="text-xs text-muted-foreground">
-                        Лид перейдёт в «Отказ», напоминания о звонках прекратятся.
-                      </p>
-                    </div>
-                  ) : (
-                    step && (
-                      <div className="flex flex-col gap-2">
-                        <p id="call-next-label" className="text-xs text-muted-foreground">
-                          Когда позвонить в следующий раз
-                        </p>
-                        <div role="radiogroup" aria-labelledby="call-next-label" className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={pick === "recommended"}
-                            onClick={() => setPick("recommended")}
-                            className={cn(
-                              "min-h-9 rounded-md border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                              pick === "recommended" ? "border-primary bg-primary/5 font-medium" : "border-border hover:bg-secondary/50"
-                            )}
-                          >
-                            Рекомендуем: {inDays(step.days ?? 1)}
-                          </button>
-                          {NEXT_CALL_PRESETS.map((p) => (
-                            <button
-                              key={p.days}
-                              type="button"
-                              role="radio"
-                              aria-checked={pick === p.days}
-                              onClick={() => setPick(p.days)}
-                              className={cn(
-                                "min-h-9 rounded-md border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                pick === p.days ? "border-primary bg-primary/5 font-medium" : "border-border hover:bg-secondary/50"
-                              )}
-                            >
-                              {p.label}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={pick === "date"}
-                            onClick={() => setPick("date")}
-                            className={cn(
-                              "min-h-9 rounded-md border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                              pick === "date" ? "border-primary bg-primary/5 font-medium" : "border-border hover:bg-secondary/50"
-                            )}
-                          >
-                            Другая дата
-                          </button>
+                      {outcome !== "no_answer" && (
+                        <div className="flex flex-col gap-1.5">
+                          <p id="call-objections-label" className="text-xs text-muted-foreground">
+                            Возражения пациента
+                          </p>
+                          <div role="group" aria-labelledby="call-objections-label" className="flex flex-wrap gap-2">
+                            {CALL_OBJECTIONS.map((o) => {
+                              const on = objections.includes(o.id);
+                              return (
+                                <button
+                                  key={o.id}
+                                  type="button"
+                                  aria-pressed={on}
+                                  onClick={() => toggleObjection(o.id)}
+                                  className={cn(
+                                    "min-h-9 rounded-full border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    on ? "border-primary bg-primary/10 font-medium text-primary" : "border-border hover:bg-secondary/50"
+                                  )}
+                                >
+                                  {o.label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        {pick === "date" && (
-                          <Input
-                            type="date"
-                            aria-label="Дата следующего звонка"
-                            value={customDate}
-                            min={format(now ?? new Date(), "yyyy-MM-dd")}
-                            onChange={(e) => setCustomDate(e.target.value)}
-                            className="w-full sm:w-48"
-                          />
-                        )}
-                        {step.note && <p className="text-xs text-muted-foreground">Тема следующего звонка: {step.note}</p>}
-                        {step.hint && <p className="text-xs text-amber-700">{step.hint}</p>}
-                        {step.stage && stage === "estimate_sent" && (
-                          <p className="text-xs text-muted-foreground">Лид перейдёт на этап «Ждём решения».</p>
-                        )}
-                      </div>
-                    )
-                  )}
+                      )}
 
-                  <Button size="lg" onClick={handleSubmit} disabled={saving} className="w-full sm:w-auto sm:self-start">
-                    {saving ? "Записываем…" : "Записать итог"}
-                  </Button>
+                      {outcome === "declined" ? (
+                        <div className="flex flex-col gap-1.5">
+                          <Label htmlFor="call-declined-reason" className="text-xs text-muted-foreground">
+                            Причина отказа
+                          </Label>
+                          <Input
+                            id="call-declined-reason"
+                            value={declinedReason}
+                            onChange={(e) => setDeclinedReason(e.target.value)}
+                            maxLength={500}
+                            placeholder="Например: дорого, выбрали другую клинику…"
+                          />
+                          <p className="text-xs text-muted-foreground">
+                            Лид перейдёт в «Отказ», напоминания о звонках прекратятся.
+                          </p>
+                        </div>
+                      ) : (
+                        step && (
+                          <div className="flex flex-col gap-2">
+                            <p id="call-next-label" className="text-xs text-muted-foreground">
+                              Когда позвонить в следующий раз
+                            </p>
+                            <div role="radiogroup" aria-labelledby="call-next-label" className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={pick === "recommended"}
+                                onClick={() => setPick("recommended")}
+                                className={cn(
+                                  "min-h-9 rounded-md border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                  pick === "recommended" ? "border-primary bg-primary/5 font-medium" : "border-border hover:bg-secondary/50"
+                                )}
+                              >
+                                Рекомендуем: {inDays(step.days ?? 1)}
+                              </button>
+                              {NEXT_CALL_PRESETS.map((p) => (
+                                <button
+                                  key={p.days}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={pick === p.days}
+                                  onClick={() => setPick(p.days)}
+                                  className={cn(
+                                    "min-h-9 rounded-md border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    pick === p.days ? "border-primary bg-primary/5 font-medium" : "border-border hover:bg-secondary/50"
+                                  )}
+                                >
+                                  {p.label}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={pick === "date"}
+                                onClick={() => setPick("date")}
+                                className={cn(
+                                  "min-h-9 rounded-md border px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                  pick === "date" ? "border-primary bg-primary/5 font-medium" : "border-border hover:bg-secondary/50"
+                                )}
+                              >
+                                Другая дата
+                              </button>
+                            </div>
+                            {pick === "date" && (
+                              <Input
+                                type="date"
+                                aria-label="Дата следующего звонка"
+                                value={customDate}
+                                min={format(now ?? new Date(), "yyyy-MM-dd")}
+                                onChange={(e) => setCustomDate(e.target.value)}
+                                className="w-full sm:w-48"
+                              />
+                            )}
+                            {step.note && <p className="text-xs text-muted-foreground">Тема следующего звонка: {step.note}</p>}
+                            {step.hint && <p className="text-xs text-amber-700">{step.hint}</p>}
+                            {step.stage && stage === "estimate_sent" && (
+                              <p className="text-xs text-muted-foreground">Лид перейдёт на этап «Ждём решения».</p>
+                            )}
+                          </div>
+                        )
+                      )}
+
+                      <Button size="lg" onClick={handleSubmit} disabled={saving} className="w-full sm:w-auto sm:self-start">
+                        {saving ? "Записываем…" : "Записать итог"}
+                      </Button>
+                    </>
+                  )}
                 </>
               )}
             </section>

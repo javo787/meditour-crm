@@ -337,6 +337,36 @@ describe("CallPanel: запись итога", () => {
   });
 });
 
+describe("CallPanel: форма итога сворачивается", () => {
+  it("пока звонить рано, форма скрыта за кнопкой и открывается по ней", async () => {
+    await mount({ initialNextTouch: laterTouch() });
+    expect(radio("Думает")).toBeUndefined();
+    await click(button("Записать итог звонка"));
+    expect(radio("Думает")).toBeDefined();
+    expect(button("Записать итог звонка")).toBeUndefined();
+    await click(button("Свернуть"));
+    expect(radio("Думает")).toBeUndefined();
+  });
+
+  it("когда звонить пора, форма раскрыта сразу и без кнопки «Свернуть»", async () => {
+    await mount();
+    expect(radio("Думает")).toBeDefined();
+    expect(button("Свернуть")).toBeUndefined();
+  });
+
+  it("после записи итога форма снова свёрнута, а подтверждение видно", async () => {
+    fetchMock.mockImplementation(() =>
+      jsonResponse({ entry: log("n"), plan: { ...PLAN, createdAt: "2026-12-06T10:00:00.000Z" }, nextTouch: dueTouch(), stage: "estimate_sent", next: { note: "" } })
+    );
+    await mount();
+    await click(radio("Думает"));
+    await click(button("Записать итог"));
+    expect(text()).toContain("Итог записан");
+    expect(radio("Думает")).toBeUndefined();
+    expect(button("Записать итог звонка")).toBeDefined();
+  });
+});
+
 describe("CallPanel: звонок не запланирован и история", () => {
   it("для лида со сметой без плана предлагает назначить звонок", async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) =>
