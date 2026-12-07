@@ -14,7 +14,7 @@ export default async function DashboardLayout({
   const dueCount = await getDueTouchCount();
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div className="flex h-screen h-dvh overflow-hidden bg-background">
       <Sidebar dueCount={dueCount} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Topbar dueCount={dueCount} />

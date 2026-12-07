@@ -98,7 +98,7 @@ export function CompletenessPanel({
   const questions = report?.patientQuestions.messages ?? [];
 
   return (
-    <Card id="completeness">
+    <Card id="completeness" className="scroll-mt-16">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="flex items-center gap-2">
           <ClipboardCheck className="h-4 w-4" />

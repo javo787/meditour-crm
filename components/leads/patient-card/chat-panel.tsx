@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Bot, Send, User } from "lucide-react";
 import { format } from "date-fns";
 import { ru } from "date-fns/locale";
@@ -27,6 +27,30 @@ export function ChatPanel({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+
+  // Переписка открывается на последнем сообщении и остаётся «прижатой» к низу, пока координатор сам не
+  // прокрутил вверх. Вкладка может быть скрыта: когда она показывается, высота меняется с 0, и мы снова прижимаемся к низу.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  useEffect(() => {
+    const viewport = scrollRef.current?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]");
+    if (!viewport) return;
+    const toBottom = () => {
+      if (stickToBottom.current) viewport.scrollTop = viewport.scrollHeight;
+    };
+    const onScroll = () => {
+      stickToBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
+    };
+    toBottom();
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(toBottom) : null;
+    observer?.observe(viewport);
+    if (viewport.firstElementChild) observer?.observe(viewport.firstElementChild);
+    return () => {
+      viewport.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+    };
+  }, [messages.length]);
 
   async function toggleAi() {
     const next = !aiPaused;
@@ -63,6 +87,7 @@ export function ChatPanel({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.message) {
+        stickToBottom.current = true;
         setMessages((prev) => [...prev, data.message]);
         setDraft("");
       } else {
@@ -78,7 +103,16 @@ export function ChatPanel({
   return (
     <Card className="flex flex-1 flex-col">
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle>Переписка</CardTitle>
+        <div className="flex min-w-0 flex-col gap-1">
+          <CardTitle>Переписка</CardTitle>
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              aria-hidden
+              className={cn("h-1.5 w-1.5 rounded-full", aiPaused ? "bg-amber-500" : "bg-emerald-500")}
+            />
+            {aiPaused ? "ИИ на паузе: отвечает координатор" : "ИИ ведёт диалог"}
+          </p>
+        </div>
         <Button
           type="button"
           variant={aiPaused ? "outline" : "secondary"}
@@ -91,8 +125,14 @@ export function ChatPanel({
         </Button>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col gap-3">
-        <ScrollArea className="thin-scrollbar h-72 rounded-md border border-border bg-secondary/30 p-3">
+        <ScrollArea
+          ref={scrollRef}
+          className="thin-scrollbar h-[calc(100dvh-26.5rem)] min-h-[18rem] rounded-md border border-border bg-secondary/30 p-3"
+        >
           <div className="flex flex-col gap-2.5">
+            {messages.length === 0 && (
+              <p className="py-8 text-center text-sm text-muted-foreground">Сообщений пока нет</p>
+            )}
             {messages.map((m) => {
               const hasPlaceholderCaption = m.text.startsWith("📎") || m.text.startsWith("🎤");
               return (

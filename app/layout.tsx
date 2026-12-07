@@ -4,6 +4,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { Providers } from "@/components/layout/providers";
 import { PwaRegister } from "@/components/layout/pwa-register";
+import { RAIL_INIT_SCRIPT } from "@/lib/lead-workspace";
+import { SIDEBAR_INIT_SCRIPT } from "@/lib/sidebar-pref";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -38,6 +40,10 @@ export default async function RootLayout({
 
   return (
     <html lang="ru" suppressHydrationWarning>
+      <head>
+        {/* Запомненное состояние левого меню и правой панели лида ставится до первой отрисовки: без «прыжка» ширины при загрузке. */}
+        <script dangerouslySetInnerHTML={{ __html: SIDEBAR_INIT_SCRIPT + RAIL_INIT_SCRIPT }} />
+      </head>
       <body className="font-sans antialiased">
         <Providers session={session}>{children}</Providers>
         <PwaRegister />
