@@ -375,14 +375,14 @@ describe("CallPanel: звонок не запланирован и истори�
         : jsonResponse({ plan: PLAN, nextTouch: laterTouch(), brief: BASE_BRIEF, logs: [] })
     );
     await mount({ initialPlan: null, initialBrief: null });
-    expect(text()).toContain("звонок не запланирован");
+    expect(text()).toContain("Звонок не запланирован");
     expect(button("Записать итог")).toBeUndefined();
 
     await click(button("Позвонить завтра"));
     const [put] = callsTo("/api/leads/lead1/call", "PUT");
     expect(typeof bodyOf(put).nextTouch).toBe("string");
     expect(text()).toContain("Позвонить после ответа клиники");
-    expect(text()).not.toContain("звонок не запланирован");
+    expect(text()).not.toContain("Звонок не запланирован");
   });
 
   it("«Позвонить сегодня» не передаёт дату: срок берёт сервер", async () => {

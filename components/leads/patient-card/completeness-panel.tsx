@@ -117,10 +117,7 @@ export function CompletenessPanel({
         )}
 
         {!report ? (
-          <p className="text-muted-foreground">
-            Проверка покажет, чего ещё не хватает в деле, чтобы индийские врачи смогли дать заключение, и что стоит
-            уточнить у пациента. Запускается сама, когда ИИ передаёт диалог координатору; её можно запустить и вручную.
-          </p>
+          <p className="text-muted-foreground">Ещё не проверено</p>
         ) : (
           <>
             <div className="flex flex-col gap-2">
@@ -150,18 +147,17 @@ export function CompletenessPanel({
               </p>
               {report.basis.documentsPending > 0 && (
                 <p className="text-xs text-amber-700">
-                  Документов в обработке: {report.basis.documentsPending}. Проверьте заново, когда они будут разобраны.
+                  Документов в обработке: {report.basis.documentsPending}
                 </p>
               )}
               {(report.basis.photosUnread ?? 0) > 0 && (
                 <p className="text-xs text-amber-700">
-                  Фото из чата ещё не прочитаны: {report.basis.photosUnread}. Нажмите «Фото из переписки» в блоке
-                  «Документы», дождитесь «готово» и проверьте заново.
+                  Фото из чата не прочитаны: {report.basis.photosUnread}
                 </p>
               )}
               {stale && (
                 <p className="text-xs text-amber-700">
-                  После проверки пациент написал снова — результат мог устареть. Нажмите «Проверить заново».
+                  Пациент написал после проверки: результат мог устареть
                 </p>
               )}
             </div>
@@ -232,9 +228,6 @@ export function CompletenessPanel({
                     </li>
                   ))}
                 </ul>
-                <p className="text-xs text-muted-foreground">
-                  Это подсказка: прочитайте, поправьте при необходимости и отправьте сами в чате с пациентом.
-                </p>
               </div>
             )}
           </>

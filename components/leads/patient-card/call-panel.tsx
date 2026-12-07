@@ -320,10 +320,7 @@ export function CallPanel({
 
         {!plan && startable && (
           <div className="flex flex-col gap-3">
-            <p className="text-muted-foreground">
-              Пациент уже получил ответ клиники, но звонок не запланирован. Назначьте его, и в карточке появятся тема
-              разговора и форма для итога.
-            </p>
+            <p className="text-muted-foreground">Звонок не запланирован</p>
             <div className="flex flex-wrap gap-2">
               <Button size="lg" onClick={() => handleStart(0)} disabled={saving}>
                 Позвонить сегодня
@@ -505,7 +502,6 @@ export function CallPanel({
                           onChange={(e) => setSummary(e.target.value)}
                           maxLength={2000}
                           rows={3}
-                          placeholder="Что сказал пациент, что пообещали, что нужно сделать до следующего звонка"
                         />
                       </div>
 
@@ -546,7 +542,6 @@ export function CallPanel({
                             value={declinedReason}
                             onChange={(e) => setDeclinedReason(e.target.value)}
                             maxLength={500}
-                            placeholder="Например: дорого, выбрали другую клинику…"
                           />
                           <p className="text-xs text-muted-foreground">
                             Лид перейдёт в «Отказ», напоминания о звонках прекратятся.

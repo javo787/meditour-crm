@@ -19,7 +19,7 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageLightbox } from "@/components/leads/patient-card/image-lightbox";
@@ -307,9 +307,6 @@ export function DocumentsPanel({
     <Card>
       <CardHeader>
         <CardTitle>Документы пациента</CardTitle>
-        <CardDescription>
-          Фото и PDF → перевод на английский → один PDF для Medical Request. Снимки МРТ/КТ/рентген не переводятся.
-        </CardDescription>
         <div className="flex flex-wrap gap-2 pt-1">
           <input
             ref={fileInput}
@@ -339,9 +336,7 @@ export function DocumentsPanel({
 
       <CardContent className="flex flex-col gap-3">
         {docs.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            Пока пусто. Добавьте фото или PDF с телефона либо возьмите фото, которые пациент уже прислал в WhatsApp.
-          </p>
+          <p className="text-sm text-muted-foreground">Пока пусто</p>
         )}
 
         {selected.length >= 2 && (
@@ -666,8 +661,7 @@ function DocumentRow({
             <p className="text-xs text-muted-foreground">
               {doc.category === "imaging"
                 ? "Снимок идёт в PDF только строкой в списке «приложено оригиналом» — отправьте сам снимок отдельным фото."
-                : "Этот файл не попадёт в PDF."}{" "}
-              Если определено неверно, поменяйте категорию и нажмите «Заново».
+                : "Этот файл не попадёт в PDF."}
             </p>
           )}
         </div>

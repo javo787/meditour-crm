@@ -59,9 +59,10 @@ const click = (el?: Element) =>
   });
 
 describe("CompletenessPanel", () => {
-  it("без отчёта объясняет, что это и когда запускается, кнопка «Проверить»", async () => {
+  it("без отчёта коротко пишет «Ещё не проверено» и даёт кнопку «Проверить»", async () => {
     await mount();
-    expect(text()).toContain("Запускается сама, когда ИИ передаёт диалог координатору");
+    expect(text()).toContain("Ещё не проверено");
+    expect(text()).not.toContain("Запускается сама");
     expect(button("Проверить")).toBeDefined();
     expect(container.querySelector('[role="progressbar"]')).toBeNull();
   });
@@ -80,18 +81,18 @@ describe("CompletenessPanel", () => {
     expect(button("Проверить заново")).toBeDefined();
   });
 
-  it("если часть фото из чата не прочитана — подсказывает, что нажать, и не пугает, когда всё прочитано", async () => {
+  it("если часть фото из чата не прочитана — говорит сколько, без длинных инструкций, и не пугает, когда всё прочитано", async () => {
     await mount({ initialReport: REPORT });
-    expect(text()).toContain("Фото из чата ещё не прочитаны: 3");
-    expect(text()).toContain("«Фото из переписки»");
+    expect(text()).toContain("Фото из чата не прочитаны: 3");
+    expect(text()).not.toContain("«Фото из переписки»");
 
     await remount({ initialReport: { ...REPORT, basis: { ...REPORT.basis, photosUnread: 0 } } });
-    expect(text()).not.toContain("ещё не прочитаны");
+    expect(text()).not.toContain("не прочитаны");
 
     // отчёты, сохранённые до этой версии, поля не содержат
     const { photosUnread: _omit, ...legacyBasis } = REPORT.basis;
     await remount({ initialReport: { ...REPORT, basis: legacyBasis } });
-    expect(text()).not.toContain("ещё не прочитаны");
+    expect(text()).not.toContain("не прочитаны");
   });
 
   it("статус каждого пункта доступен и без цвета: есть / неясно / нет", async () => {
@@ -136,10 +137,10 @@ describe("CompletenessPanel", () => {
       lastMessageAt: "2026-12-05T11:00:00.000Z",
     });
     expect(text()).toContain("Документов в обработке: 2");
-    expect(text()).toContain("пациент написал снова");
+    expect(text()).toContain("Пациент написал после проверки");
 
     await remount({ initialReport: REPORT, lastMessageAt: "2026-12-05T09:00:00.000Z" });
-    expect(text()).not.toContain("пациент написал снова");
+    expect(text()).not.toContain("Пациент написал после проверки");
     expect(text()).not.toContain("Документов в обработке");
   });
 

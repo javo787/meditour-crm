@@ -564,9 +564,7 @@ export function Simulator() {
             <div className="flex flex-col items-center gap-2 py-10 text-center text-muted-foreground">
               <Bot className="h-8 w-8" />
               <p className="text-sm">
-                {mode === "manual"
-                  ? "Напишите сообщение от лица пациента — ИИ ответит так же, как в WhatsApp."
-                  : "Выберите сценарий и нажмите «Запустить» — второй ИИ сыграет пациента."}
+                {mode === "manual" ? "Напишите сообщение от лица пациента" : "Выберите сценарий и запустите"}
               </p>
               <p className="text-xs">Песочница: ничего не уходит в WhatsApp и не сохраняется в CRM.</p>
             </div>

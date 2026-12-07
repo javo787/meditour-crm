@@ -150,9 +150,7 @@ export function TeamPanel() {
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">Участники</span>
           {team.members.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Пока никого. Добавьте имя ниже или назначьте ответственного в карточке лида.
-            </p>
+            <p className="text-sm text-muted-foreground">Пока никого</p>
           ) : (
             <ul className="flex flex-col divide-y rounded-lg border">
               {team.members.map((m) => (

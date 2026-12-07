@@ -49,7 +49,7 @@ export function NotesPanel({
             setSaved(false);
           }}
           onBlur={handleBlur}
-          placeholder="Например: ждёт ответа от родственника, обсудят в семье в октябре…"
+          placeholder="Заметка…"
           rows={4}
           className="text-sm"
         />
