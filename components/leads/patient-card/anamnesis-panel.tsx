@@ -49,9 +49,7 @@ export function AnamnesisPanel({ lead: initialLead }: { lead: Lead }) {
       <CardContent className="flex flex-col gap-3 text-sm">
         {error && <p className="text-xs text-destructive">{error}</p>}
         {!a ? (
-          <p className="text-muted-foreground">
-            Ещё не собран — нажмите «Обновить из переписки», чтобы собрать данные из чата с пациентом
-          </p>
+          <p className="text-muted-foreground">Ещё не собран</p>
         ) : (
           <>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

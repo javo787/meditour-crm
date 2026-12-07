@@ -192,7 +192,7 @@ export function ChatPanel({
           <Textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={aiPaused ? "Сообщение от координатора…" : "ИИ ведёт диалог — можно вмешаться…"}
+            placeholder="Сообщение…"
             className="min-h-[44px] flex-1 resize-none"
             rows={1}
           />

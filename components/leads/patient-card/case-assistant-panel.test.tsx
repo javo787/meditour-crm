@@ -42,7 +42,8 @@ describe("CaseAssistantPanel: предупреждение о полноте", (
   it("если не хватает обязательного — называет что, не блокирует и ведёт к проверке", async () => {
     await mount(["Свежие обследования и анализы", "Чего пациент ждёт от лечения"]);
     expect(banner()?.textContent).toContain("Свежие обследования и анализы; Чего пациент ждёт от лечения");
-    expect(banner()?.textContent).toContain("Запрос можно сформировать");
+    expect(banner()?.textContent).toContain("Не хватает:");
+    expect(banner()?.textContent).not.toContain("Запрос можно сформировать");
     expect(banner()?.querySelector('a[href="#completeness"]')).not.toBeNull();
     // поле ввода запроса остаётся доступным
     expect(container.querySelector("textarea")?.hasAttribute("disabled")).toBe(false);

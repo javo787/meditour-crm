@@ -99,20 +99,13 @@ export function CaseAssistantPanel({
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
             <p>
-              По проверке полноты не хватает: {missing.join("; ")}. Запрос можно сформировать, но врачи могут задать
-              уточняющие вопросы. <a href="#completeness" className="font-medium underline">К проверке</a>
+              Не хватает: {missing.join("; ")}.{" "}
+              <a href="#completeness" className="font-medium underline">К проверке</a>
             </p>
           </div>
         )}
         {messages.length === 0 ? (
-          <p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
-            Уже вижу переписку с пациентом в WhatsApp — учту текст и голосовые, а
-            фото сначала прочитаю в «Документах» (один раз) и возьму оттуда
-            готовый перевод. Если нужно что-то ещё (документы,
-            которых не было в чате), вставьте их текст сюда сами. Если в
-            готовом запросе что-то не так, напишите здесь, что поправить, и
-            пришлю новую версию.
-          </p>
+          <p className="text-sm text-muted-foreground">Запроса пока нет</p>
         ) : (
           <ScrollArea className="thin-scrollbar h-96 rounded-md border border-border bg-secondary/30 p-3">
             <div className="flex flex-col gap-3">
@@ -166,7 +159,7 @@ export function CaseAssistantPanel({
           <Textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Вставьте документы или уточнение…"
+            placeholder="Документы или уточнение…"
             className="min-h-[44px] flex-1 resize-none text-xs"
             rows={3}
           />

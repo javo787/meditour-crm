@@ -169,7 +169,6 @@ export function StagePanel({ lead }: { lead: Lead }) {
               value={declinedReason}
               onChange={(e) => setDeclinedReason(e.target.value)}
               onBlur={handleReasonBlur}
-              placeholder="Например: дорого, выбрали другую клинику…"
             />
           </div>
         )}
