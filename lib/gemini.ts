@@ -40,6 +40,40 @@ const CYCLE_DELAY_MS = 2000; // задержка перед новым цикл�
 
 const API_KEY = process.env.GEMINI_API_KEY;
 
+// Время ожидания ответа модели. Без предела запрос к перегруженной модели
+// висел до 3–5 минут (Node по умолчанию ждёт заголовки ответа 5 минут), и
+// пациент получал ответ через полчаса после вопроса, хотя соседняя модель
+// ответила бы за несколько секунд. Теперь у каждой попытки свой предел, а у
+// всего вызова — общий бюджет: попытка, не уложившаяся в предел, считается
+// сбоем, и вызов переходит к следующей модели.
+//  • timeoutMs — предел одной попытки; deadlineMs — бюджет на весь вызов
+//    (все модели и циклы вместе). Оба настраиваются вызывающим кодом.
+//  • По умолчанию пределы щедрые, потому что длинные задачи (планы, разбор
+//    документов) честно думают минуту и больше. Диалог с пациентом — наоборот:
+//    живой ответ flash-модели приходит за секунды, поэтому ему даны короткие
+//    пределы (REPLY_*). Все значения можно поменять переменными окружения.
+export const DEFAULT_ATTEMPT_TIMEOUT_MS = 180_000;
+export const DEFAULT_DEADLINE_MS = 400_000;
+export const REPLY_ATTEMPT_TIMEOUT_MS = 30_000;
+export const REPLY_DEADLINE_MS = 90_000;
+// Начинать попытку, когда до конца бюджета осталось меньше, бессмысленно.
+const MIN_ATTEMPT_MS = 5_000;
+const CACHE_CREATE_TIMEOUT_MS = 10_000;
+
+// Значение из окружения в миллисекундах; мусор и слишком малые числа игнорируем.
+function envMs(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value >= 1000 ? value : fallback;
+}
+
+/** Вызов не уложился в отведённое время (общий бюджет исчерпан). Текст нейтральный: он может дойти до экрана. */
+export class GeminiDeadlineError extends Error {
+  constructor(public readonly deadlineMs: number, public readonly lastStatus: number) {
+    super(`ИИ не ответил за отведённое время (${Math.round(deadlineMs / 1000)} с)`);
+    this.name = "GeminiDeadlineError";
+  }
+}
+
 interface GeminiPart {
   text?: string;
   inlineData?: { mimeType: string; data: string };
@@ -148,6 +182,20 @@ function withNudge(contents: any[], nudges: string | string[]): any[] {
   return copy;
 }
 
+// Запрос отклонён из-за самого запроса (400, 403, 404 и т.п.), а не из-за
+// состояния сервиса. Только тогда имеет смысл повторять ту же модель в
+// упрощённом виде (без кэша, tools, схемы). Таймаут, обрыв сети, 429 и 5xx —
+// это перегрузка модели: упрощённый повтор упрётся в то же самое (и ещё раз
+// сожжёт дневной лимит запросов и время ожидания), правильный ход — следующая модель.
+function requestRejected(result: { ok: boolean; status?: number }): boolean {
+  const status = result.status ?? 0;
+  return !result.ok && status >= 400 && status < 500 && status !== 429;
+}
+
+type ModelCallResult =
+  | { ok: true; status: number; data: any }
+  | { ok: false; status: number; body: string; retryable: boolean };
+
 async function callModel(
   model: string,
   contents: any[],
@@ -155,44 +203,74 @@ async function callModel(
   tools: GeminiTools | undefined,
   cachedContentName: string | undefined,
   logger: any,
-  generationConfig?: Record<string, unknown>
-): Promise<
-  | { ok: true; res: Response }
-  | { ok: false; status: number; body: string; retryable: boolean }
-> {
-  let res: Response;
-  try {
-    res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": API_KEY as string },
-        body: JSON.stringify({
-          contents,
-          // При использовании explicit cache системную инструкцию в запрос
-          // класть нельзя — она уже часть cachedContent на стороне Google.
-          ...(cachedContentName
-            ? { cachedContent: cachedContentName }
-            : { systemInstruction: { parts: [{ text: systemInstruction }] } }),
-          ...(tools ? { tools } : {}),
-          ...(generationConfig ? { generationConfig } : {}),
-        }),
-      }
+  generationConfig: Record<string, unknown> | undefined,
+  timeoutMs: number
+): Promise<ModelCallResult> {
+  // Свой AbortController, а не AbortSignal.timeout: предел действует и на чтение
+  // тела ответа (модель могла отдать заголовки и замолчать), и мы точно знаем,
+  // что именно оборвало запрос — наш предел или сеть.
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const networkFailure = (err: unknown): ModelCallResult => {
+    const message = timedOut
+      ? `ИИ не ответил за ${Math.round(timeoutMs / 1000)} с`
+      : err instanceof Error
+      ? err.message
+      : String(err);
+    logger.error(
+      timedOut ? "Gemini: запрос не уложился в предел ожидания — считаем попытку неудачной" : "Gemini: сетевая ошибка запроса к API",
+      { message, model, timeoutMs }
     );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.error("Gemini: сетевая ошибка запроса к API", { message, model });
     return { ok: false, status: 0, body: message, retryable: true };
-  }
+  };
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    const status = res.status;
-    const retryable = status === 429 || status >= 500 || status === 404;
-    return { ok: false, status, body, retryable };
-  }
+  try {
+    let res: Response;
+    try {
+      res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": API_KEY as string },
+          body: JSON.stringify({
+            contents,
+            // При использовании explicit cache системную инструкцию в запрос
+            // класть нельзя — она уже часть cachedContent на стороне Google.
+            ...(cachedContentName
+              ? { cachedContent: cachedContentName }
+              : { systemInstruction: { parts: [{ text: systemInstruction }] } }),
+            ...(tools ? { tools } : {}),
+            ...(generationConfig ? { generationConfig } : {}),
+          }),
+          signal: controller.signal,
+        }
+      );
+    } catch (err) {
+      return networkFailure(err);
+    }
 
-  return { ok: true, res };
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      const status = res.status;
+      const retryable = status === 429 || status >= 500 || status === 404;
+      return { ok: false, status, body, retryable };
+    }
+
+    // Тело читаем здесь же, под тем же пределом и защитой: оборванное или
+    // зависшее тело — такой же повод попробовать другую модель, как и сетевая ошибка.
+    try {
+      return { ok: true, status: res.status, data: await res.json() };
+    } catch (err) {
+      return networkFailure(err);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Explicit context caching (guaranteed экономия, в отличие от implicit —
@@ -221,6 +299,7 @@ async function getOrCreatePlaybookCache(logger: any): Promise<string | null> {
         systemInstruction: { parts: [{ text: MEDITUR_SYSTEM_PROMPT }] },
         ttl: `${PLAYBOOK_CACHE_TTL_SECONDS}s`,
       }),
+      signal: AbortSignal.timeout(CACHE_CREATE_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -264,6 +343,10 @@ export async function generateWithFallback(
     cacheable?: boolean;
     generationConfig?: Record<string, unknown>;
     keepGenerationConfig?: boolean;
+    // Предел одной попытки и бюджет на весь вызов, мс (см. DEFAULT_* выше).
+    // Бюджет исчерпан — GeminiDeadlineError.
+    timeoutMs?: number;
+    deadlineMs?: number;
   }
 ): Promise<{ text: string; functionCall?: GeminiFunctionCall; model: string }> {
   if (!API_KEY) {
@@ -278,43 +361,55 @@ export async function generateWithFallback(
 
   let lastStatus = 0;
   let lastBody = "";
-  let res: Response | undefined;
+  let data: any;
+  let answeredStatus = 0;
   let answeredBy = "";
+
+  // Бюджет считается от начала вызова (включая создание кэша выше не считаем:
+  // оно ограничено своим коротким пределом).
+  const attemptTimeoutMs = options?.timeoutMs ?? envMs("GEMINI_REQUEST_TIMEOUT_MS", DEFAULT_ATTEMPT_TIMEOUT_MS);
+  const deadlineMs = options?.deadlineMs ?? envMs("GEMINI_DEADLINE_MS", DEFAULT_DEADLINE_MS);
+  const startedAt = Date.now();
+  const timeLeft = () => deadlineMs - (Date.now() - startedAt);
+  const deadlineError = () => {
+    logger.error("Gemini: общий бюджет времени исчерпан — отвечать пациенту/координатору нечем", {
+      deadlineMs,
+      status: lastStatus,
+    });
+    return new GeminiDeadlineError(deadlineMs, lastStatus);
+  };
+
+  // Одна попытка. Предел попытки не больше остатка бюджета; когда остаток
+  // слишком мал для осмысленной попытки — бюджет исчерпан.
+  const attempt = (
+    model: string,
+    tools: GeminiTools | undefined,
+    cacheName: string | undefined,
+    config: Record<string, unknown> | undefined
+  ): Promise<ModelCallResult> => {
+    const left = timeLeft();
+    if (left < MIN_ATTEMPT_MS) throw deadlineError();
+    return callModel(model, contents, systemInstruction, tools, cacheName, logger, config, Math.min(attemptTimeoutMs, left));
+  };
 
   for (let cycle = 1; cycle <= MAX_CYCLES; cycle++) {
     for (const model of MODELS) {
       // Кэш создан только под MODELS[0] — для остальных моделей (и если
       // кэш не создался) шлём инструкцию как раньше, инлайном.
       const useCache = cachedContentName && model === MODELS[0] ? cachedContentName : undefined;
-      let result = await callModel(
-        model,
-        contents,
-        systemInstruction,
-        options?.tools,
-        useCache,
-        logger,
-        options?.generationConfig
-      );
+      let result = await attempt(model, options?.tools, useCache, options?.generationConfig);
 
       // Если запрос с кэшем не удался (например, кэш протух или был
       // удалён на стороне Google раньше TTL) — не сдаёмся и не прыгаем
       // сразу на следующую модель, а пробуем эту же модель без кэша, с
       // инструкцией целиком в запросе. Так кэширование в худшем случае
       // просто не экономит на этом вызове, но никогда не роняет ответ.
-      if (!result.ok && useCache) {
+      if (!result.ok && useCache && requestRejected(result)) {
         logger.warn("Gemini: запрос с cachedContent не удался, пробуем без кэша", {
           model,
           status: result.status,
         });
-        result = await callModel(
-          model,
-          contents,
-          systemInstruction,
-          options?.tools,
-          undefined,
-          logger,
-          options?.generationConfig
-        );
+        result = await attempt(model, options?.tools, undefined, options?.generationConfig);
       }
 
       // Та же логика для tools и схемы ответа: если запрос с ними не удался
@@ -330,18 +425,19 @@ export async function generateWithFallback(
           });
           const withoutSchema = { ...options.generationConfig };
           delete withoutSchema.responseSchema;
-          result = await callModel(model, contents, systemInstruction, undefined, undefined, logger, withoutSchema);
+          result = await attempt(model, undefined, undefined, withoutSchema);
         }
-      } else if (!result.ok && (options?.tools || options?.generationConfig)) {
+      } else if (!result.ok && requestRejected(result) && (options?.tools || options?.generationConfig)) {
         logger.warn("Gemini: запрос с tools/схемой ответа не удался, пробуем без них", {
           model,
           status: result.status,
         });
-        result = await callModel(model, contents, systemInstruction, undefined, undefined, logger);
+        result = await attempt(model, undefined, undefined, undefined);
       }
 
       if (result.ok) {
-        res = result.res;
+        data = result.data;
+        answeredStatus = result.status;
         answeredBy = model;
         break;
       }
@@ -365,10 +461,13 @@ export async function generateWithFallback(
       });
     }
 
-    if (res) break;
+    if (answeredBy) break;
 
     if (cycle < MAX_CYCLES) {
       const delay = CYCLE_DELAY_MS * cycle;
+      // Ждать новый цикл, когда после ожидания на попытку не останется
+      // времени, незачем: сразу сообщаем, что бюджет исчерпан.
+      if (timeLeft() < delay + MIN_ATTEMPT_MS) throw deadlineError();
       logger.warn("Gemini: все модели заняты, ждём перед новым циклом", {
         cycle,
         delayMs: delay,
@@ -377,12 +476,11 @@ export async function generateWithFallback(
     }
   }
 
-  if (!res) {
+  if (!answeredBy) {
     logger.error("Gemini: все модели исчерпаны", { status: lastStatus, body: lastBody });
     throw new Error(`Gemini API вернул ${lastStatus}: ${lastBody}`);
   }
 
-  const data = await res.json();
   const finishReason = data?.candidates?.[0]?.finishReason;
   const blockReason = data?.promptFeedback?.blockReason;
   const parts: GeminiPart[] = data?.candidates?.[0]?.content?.parts ?? [];
@@ -394,7 +492,7 @@ export async function generateWithFallback(
 
   logger.info("Gemini: ответ получен", {
     model: answeredBy,
-    status: res.status,
+    status: answeredStatus,
     finishReason,
     blockReason,
     replyLength: text.length,
@@ -494,15 +592,40 @@ export async function askGemini(params: {
   // пометки и недоставленные ответы фильтрует вызывающий код (webhook).
   const recentAiTexts = params.history.filter((m) => m.from === "ai").map((m) => m.text);
 
+  // Ответ пациенту должен быть живым: короткий предел на попытку и один общий
+  // бюджет на весь askGemini (первый запрос и все повторы с подсказками вместе).
+  const attemptTimeoutMs = envMs("GEMINI_REPLY_TIMEOUT_MS", REPLY_ATTEMPT_TIMEOUT_MS);
+  const budgetEndsAt = Date.now() + envMs("GEMINI_REPLY_DEADLINE_MS", REPLY_DEADLINE_MS);
+
   const generate = async (nudge?: string) => {
     const hints = [params.channelHint, returnHint, windowHint, nudge].filter((h): h is string => Boolean(h));
     const { text } = await generateWithFallback(
       hints.length > 0 ? withNudge(contents, hints) : contents,
       MEDITUR_SYSTEM_PROMPT,
       logger,
-      { cacheable: true, generationConfig: REPLY_GENERATION_CONFIG }
+      {
+        cacheable: true,
+        generationConfig: REPLY_GENERATION_CONFIG,
+        timeoutMs: attemptTimeoutMs,
+        deadlineMs: Math.max(budgetEndsAt - Date.now(), 0),
+      }
     );
     return parseModelReply(text);
+  };
+
+  // Повтор с подсказкой — улучшение уже полученного ответа, а не обязательный
+  // шаг: если на него не хватило времени или сервис дал сбой, остаётся
+  // предыдущий ответ, а финальные предохранители ниже (арабская графика,
+  // повторы, пусто) всё равно не пропустят плохое пациенту.
+  const retry = async (nudge: string, previous: ReturnType<typeof parseModelReply>) => {
+    try {
+      return await generate(nudge);
+    } catch (err) {
+      logger.warn("askGemini: повтор с подсказкой не удался — остаётся предыдущий ответ", {
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return previous;
+    }
   };
 
   let reply = await generate();
@@ -518,7 +641,7 @@ export async function askGemini(params: {
     attempt++
   ) {
     logger.warn("askGemini: в ответе арабская графика — просим переписать", { attempt });
-    reply = await generate(NUDGE_ARABIC);
+    reply = await retry(NUDGE_ARABIC, reply);
     handoff = handoff || reply.handoff;
   }
 
@@ -529,7 +652,7 @@ export async function askGemini(params: {
   // пустой — ничего не шлём, диалог уходит координатору (см. webhook).
   if (reply.messages.length === 0) {
     logger.warn("askGemini: модель не вернула ни одного сообщения — один повтор с подсказкой", { handoff });
-    reply = await generate(NUDGE_EMPTY);
+    reply = await retry(NUDGE_EMPTY, reply);
     handoff = handoff || reply.handoff;
   }
 
@@ -542,7 +665,7 @@ export async function askGemini(params: {
     logger.warn("askGemini: весь ответ повторяет уже сказанное — один повтор с подсказкой", {
       dropped: dropped.length,
     });
-    reply = await generate(NUDGE_DUPLICATE);
+    reply = await retry(NUDGE_DUPLICATE, reply);
     handoff = handoff || reply.handoff;
     produced = reply.messages.length;
     ({ kept, dropped } = dropDuplicateBubbles(reply.messages, recentAiTexts));

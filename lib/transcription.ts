@@ -52,6 +52,9 @@ export async function transcribeAudio({
   const logger = log.child(requestId ?? newRequestId());
   const result = await generateWithFallback(contents, TRANSCRIPTION_INSTRUCTION, logger, {
     generationConfig: { temperature: 0.1 },
+    // Фоновая расшифровка короткого голосового: зависший запрос не должен сутками держать запись в pendingTranscripts.
+    timeoutMs: 45_000,
+    deadlineMs: 120_000,
   });
 
   // Пустой ответ не сохраняем: пустая расшифровка выглядела бы как готовая и блокировала бы повторную попытку.
