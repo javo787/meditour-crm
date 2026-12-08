@@ -20,6 +20,7 @@ import { askGemini } from "@/lib/gemini";
 import { startTranscription, waitForTranscript, resolveVoiceItems, TRANSCRIPTION_TIMEOUT_MS } from "@/lib/transcription";
 import { interBubblePauseMs, readDelayMs, typingDelayMs } from "@/lib/humanize";
 import { createLogger, newRequestId, Logger } from "@/lib/logger";
+import { contextBeforeBatch, ReplyBatcher, type ReplyBatch } from "@/lib/reply-batcher";
 import { startAutoCompletenessCheck } from "@/lib/completeness-service";
 import { notifyCoordinator } from "@/lib/telegram-alerts";
 import { resolveWhatsAppJid } from "@/lib/whatsapp-jid";
@@ -30,22 +31,31 @@ const baseLog = createLogger("webhook");
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-// Buffer for grouping incoming messages by leadId
+// Сообщения пациента копятся в буфере по лиду; когда он замолчал на
+// BATCH_DEBOUNCE_MS, пачка уходит в обработку — по одной за раз на лида, с
+// отменой устаревшего ответа, если пациент дописал (см. lib/reply-batcher.ts).
 const BATCH_DEBOUNCE_MS = 8000;
-// NOTE: module-level state works here because the service runs with WEB_CONCURRENCY=1 (a single Node process).
-// If scaled to multiple instances, this needs to be moved to a shared store (e.g., Redis).
-const pendingBatches = new Map<string, {
-  items: Array<{
-    text: string;
-    image?: { base64: string; mimeType: string };
-    audio?: { base64: string; mimeType: string };
-    messageId?: string;
-    // Ключ входящего сообщения WhatsApp — чтобы отметить его прочитанным
-    // прямо перед ответом (см. markWhatsAppMessagesRead).
-    readKey?: ReadKey;
-  }>;
-  timer: NodeJS.Timeout;
-}>();
+
+type BatchItem = {
+  text: string;
+  image?: { base64: string; mimeType: string };
+  audio?: { base64: string; mimeType: string };
+  messageId?: string;
+  // Ключ входящего сообщения WhatsApp — чтобы отметить его прочитанным
+  // прямо перед ответом (см. markWhatsAppMessagesRead).
+  readKey?: ReadKey;
+};
+
+const batcher = new ReplyBatcher<BatchItem>({
+  debounceMs: BATCH_DEBOUNCE_MS,
+  handle: processBatch,
+  onError: (leadId, err) => {
+    baseLog.error("reply-batcher: необработанная ошибка очереди ответов", {
+      leadId,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  },
+});
 
 // Приём вебхуков от Evolution API (Этап 3 плана).
 // Формат payload подтверждён по документации/issue-трекеру Evolution API v2:
@@ -503,25 +513,16 @@ async function processNewMessage(
   }
   log.info("10. ИИ активен для этого лида — буферизуем сообщение");
 
-  let batch = pendingBatches.get(lead.id);
-  if (batch) {
-    clearTimeout(batch.timer);
-  } else {
-    batch = { items: [], timer: setTimeout(() => {}, 0) };
-    pendingBatches.set(lead.id, batch);
-  }
-
   const incomingKey = data.key;
-  batch.items.push({
+  const itemsCount = batcher.push(lead.id, phone, {
     text,
     image,
     audio,
     messageId: savedMessage.id,
     readKey: incomingKey?.id && incomingKey.remoteJid ? { id: incomingKey.id, remoteJid: incomingKey.remoteJid } : undefined,
   });
-  batch.timer = setTimeout(() => processBatch(lead.id, phone), BATCH_DEBOUNCE_MS);
 
-  log.info("11. сообщение добавлено в буфер, таймер обновлен", { leadId: lead.id, itemsCount: batch.items.length });
+  log.info("11. сообщение добавлено в буфер, таймер обновлен", { leadId: lead.id, itemsCount });
   return NextResponse.json({ ok: true, buffered: true });
 }
 
@@ -601,14 +602,14 @@ async function addSystemNote(leadId: string, text: string, log: Logger) {
 // общим try/catch: эта функция вызывается из setTimeout, и любое
 // необработанное исключение там — это unhandled rejection без единого
 // следа для координатора.
-async function processBatchInner(leadId: string, phone: string, log: Logger, requestId: string) {
-  const batch = pendingBatches.get(leadId);
-  if (!batch) return;
+async function processBatchInner(batch: ReplyBatch<BatchItem>, log: Logger, requestId: string) {
+  const { leadId, phone, items } = batch;
 
-  pendingBatches.delete(leadId);
-  const items = batch.items;
-
-  log.info("processBatch: старт обработки пачки сообщений", { leadId, itemsCount: items.length });
+  log.info("processBatch: старт обработки пачки сообщений", {
+    leadId,
+    itemsCount: items.length,
+    supersedes: batch.supersedes,
+  });
 
   const lead = await getLead(leadId);
   if (!lead) {
@@ -636,9 +637,9 @@ async function processBatchInner(leadId: string, phone: string, log: Logger, req
     // Пометки и недоставленные ответы в контекст не берём: пациент их не
     // видел, а модель иначе будет считать, что уже это сказала.
     const history = (await getMessages(leadId)).filter((m) => !m.deliveryFailed && !isSystemNote(m.text));
-    // Remove the latest `items.length` messages from the context sent to Gemini,
-    // because those are the buffered ones we are passing explicitly in `items` with full image data.
-    const olderHistory = items.length > 0 ? history.slice(0, -items.length) : history;
+    // Сообщения пачки модель получает отдельно (с фото и голосовыми), поэтому
+    // из контекста они убираются — как и всё, что написано позже них.
+    const olderHistory = contextBeforeBatch(history, items);
     log.info("processBatch: история переписки загружена для контекста Gemini", {
       leadId,
       totalMessages: history.length,
@@ -662,7 +663,30 @@ async function processBatchInner(leadId: string, phone: string, log: Logger, req
       message: err instanceof Error ? err.message : String(err),
       stack: err instanceof Error ? err.stack : undefined,
     });
+    // Пациент уже написал следующее — новая пачка заново попробует ответить на
+    // всё сразу, пометка «ответьте вручную» была бы ложной тревогой.
+    if (batcher.supersede(batch)) {
+      log.info("processBatch: после сбоя ИИ пришло новое сообщение пациента — повторим ответ вместе с ним", { leadId });
+      return;
+    }
     await addSystemNote(leadId, "— ИИ не смог ответить на последнее сообщение (сбой сервиса). Ответьте вручную —", log);
+    return;
+  }
+
+  // Пока ИИ готовил ответ (это может занять минуты), всё могло поменяться.
+  // Пациент написал ещё: готовый ответ уже неактуален (вот откуда брались два
+  // приветствия подряд) — отдаём сообщения следующей пачке, ответ будет один.
+  if (batcher.supersede(batch)) {
+    log.info("processBatch: пока ИИ готовил ответ, пациент написал ещё — этот ответ не отправляем, ответим на всё сразу", {
+      leadId,
+      itemsCount: items.length,
+      supersedes: batch.supersedes + 1,
+    });
+    return;
+  }
+  // Координатор мог взять диалог на себя (пауза ИИ) или ответить сам.
+  if (await isAiPaused(leadId)) {
+    log.info("processBatch: пока ИИ готовил ответ, диалог перешёл к координатору — ответ не отправляем", { leadId });
     return;
   }
 
@@ -714,23 +738,26 @@ async function processBatchInner(leadId: string, phone: string, log: Logger, req
   for (let i = 0; i < replyMessages.length; i++) {
     const bubble = replyMessages[i];
 
-    // Пока бот «печатал», пациент мог дописать или координатор — перехватить
-    // диалог. Живой человек в этом случае не договаривает заготовленное, а
-    // читает новое — поэтому оставшиеся пузыри не отправляем (новое
-    // сообщение пациента уже обработает свежая пачка с актуальной историей).
-    if (i > 0) {
-      let coordinatorTookOver = false;
-      try {
-        coordinatorTookOver = Boolean((await getLead(leadId))?.aiPaused);
-      } catch {
-        // сбой чтения не должен рвать отправку — просто продолжаем
+    if (i === 0) {
+      // За паузу «прочитано» пациент мог дописать — пока ничего не ушло,
+      // ответ ещё можно целиком заменить общим.
+      if (batcher.supersede(batch)) {
+        log.info("processBatch: перед отправкой пациент написал ещё — ответ не отправляем, ответим на всё сразу", { leadId });
+        return;
       }
-      if (pendingBatches.has(leadId) || coordinatorTookOver) {
+    } else {
+      // Пока бот «печатал», пациент мог дописать или координатор — перехватить
+      // диалог. Живой человек в этом случае не договаривает заготовленное, а
+      // читает новое — поэтому оставшиеся пузыри не отправляем (новое
+      // сообщение пациента уже обработает свежая пачка с актуальной историей).
+      const coordinatorTookOver = await isAiPaused(leadId);
+      const newPatientMessage = batcher.hasPending(leadId);
+      if (newPatientMessage || coordinatorTookOver) {
         log.info("processBatch: отправка прервана — новое сообщение пациента или ИИ поставлен на паузу", {
           leadId,
           sent: i,
           total: replyMessages.length,
-          newPatientMessage: pendingBatches.has(leadId),
+          newPatientMessage,
           coordinatorTookOver,
         });
         interrupted = true;
@@ -804,14 +831,24 @@ async function processBatchInner(leadId: string, phone: string, log: Logger, req
   }
 }
 
-async function processBatch(leadId: string, phone: string) {
+// Стоит ли у лида пауза ИИ. Сбой чтения не должен рвать отправку — считаем,
+// что паузы нет, как и раньше.
+async function isAiPaused(leadId: string): Promise<boolean> {
+  try {
+    return Boolean((await getLead(leadId))?.aiPaused);
+  } catch {
+    return false;
+  }
+}
+
+async function processBatch(batch: ReplyBatch<BatchItem>) {
   const requestId = newRequestId();
   const log = baseLog.child(requestId);
   try {
-    await processBatchInner(leadId, phone, log, requestId);
+    await processBatchInner(batch, log, requestId);
   } catch (err) {
     log.error("processBatch: необработанная ошибка — сообщения пациента сохранены, координатор сможет ответить вручную", {
-      leadId,
+      leadId: batch.leadId,
       message: err instanceof Error ? err.message : String(err),
       stack: err instanceof Error ? err.stack : undefined,
     });

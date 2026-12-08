@@ -103,6 +103,9 @@ async function doEnsure(leadId: string, { force = false, now = new Date() }: { f
           maxOutputTokens: 2500,
         },
         keepGenerationConfig: true,
+        // Короткий JSON на 2500 токенов: дольше минуты ждать нечего, базовая тема уже есть.
+        timeoutMs: 60_000,
+        deadlineMs: 120_000,
       });
     } catch (err) {
       // Лимит или сбой не мешают звонку: остаётся базовая тема. В журнал без текста ответа.

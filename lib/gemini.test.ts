@@ -510,3 +510,218 @@ describe("askGemini: выключатель кэша инструкции", () =
     expect(mock.generateBodies[1].systemInstruction).toBeDefined();
   });
 });
+
+// Тайм-ауты: запрос к модели, который молчит, не должен держать ответ пациенту минутами.
+describe("тайм-ауты запросов к модели", () => {
+  const replyJson = JSON.stringify({ language: "ru", messages: ["Здравствуйте!"], handoff: false });
+  const okResponse = (text = replyJson) =>
+    ({
+      ok: true,
+      status: 200,
+      json: async () => ({ candidates: [{ finishReason: "STOP", content: { parts: [{ text }] } }] }),
+    }) as any;
+
+  // fetch, который молчит, пока его не оборвут по signal — как зависший запрос к перегруженной модели.
+  const hang = (init: any) =>
+    new Promise<never>((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" })));
+    });
+
+  const modelOf = (url: string) => /models\/([^:]+):/.exec(url)?.[1] ?? "";
+  const stubLogger = () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() });
+  const contents = [{ role: "user", parts: [{ text: "x" }] }];
+
+  afterEach(() => {
+    jest.useRealTimers();
+    delete process.env.GEMINI_REPLY_TIMEOUT_MS;
+    delete process.env.GEMINI_REPLY_DEADLINE_MS;
+  });
+
+  it("зависшая основная модель обрывается по пределу, ответ даёт следующая модель", async () => {
+    jest.useFakeTimers();
+    const urls: string[] = [];
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      urls.push(String(url));
+      if (urls.length === 1) return hang(init);
+      return okResponse();
+    }) as any;
+    const { askGemini, REPLY_ATTEMPT_TIMEOUT_MS } = await load();
+
+    const pending = askGemini({ history: [], items });
+    await jest.advanceTimersByTimeAsync(REPLY_ATTEMPT_TIMEOUT_MS + 1);
+    const r = await pending;
+
+    expect(r.messages).toEqual(["Здравствуйте!"]);
+    expect(urls).toHaveLength(2);
+    expect(modelOf(urls[1])).not.toBe(modelOf(urls[0]));
+  });
+
+  it("предел не срабатывает раньше времени: ответ, пришедший вовремя, принимается", async () => {
+    jest.useFakeTimers();
+    global.fetch = jest.fn(async (url: string) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      await new Promise((resolve) => setTimeout(resolve, 20_000));
+      return okResponse();
+    }) as any;
+    const { askGemini } = await load();
+
+    const pending = askGemini({ history: [], items });
+    await jest.advanceTimersByTimeAsync(20_001);
+    const r = await pending;
+
+    expect(r.messages).toEqual(["Здравствуйте!"]);
+    expect((global.fetch as jest.Mock).mock.calls.filter(([u]) => !String(u).includes("cachedContents"))).toHaveLength(1);
+  });
+
+  it("если молчат все модели, вызов завершается ошибкой в пределах общего бюджета, а не через минуты", async () => {
+    jest.useFakeTimers();
+    let attempts = 0;
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      attempts++;
+      return hang(init);
+    }) as any;
+    const { askGemini, REPLY_DEADLINE_MS, GeminiDeadlineError } = await load();
+
+    const pending = askGemini({ history: [], items });
+    const outcome = pending.then(
+      () => "resolved",
+      (err) => err
+    );
+    await jest.advanceTimersByTimeAsync(REPLY_DEADLINE_MS + 10_000);
+    const err = await outcome;
+
+    expect(err).toBeInstanceOf(GeminiDeadlineError);
+    // Текст ошибки может дойти до экрана — названия сервиса в нём нет.
+    expect(err.message).toBe("ИИ не ответил за отведённое время (90 с)");
+    // 90 с бюджета при 30 с на попытку: не больше трёх попыток, а не шесть.
+    expect(attempts).toBeLessThanOrEqual(3);
+    expect(attempts).toBeGreaterThanOrEqual(2);
+  });
+
+  it("тело ответа, которое зависло после заголовков, тоже обрывается, и вызов идёт к следующей модели", async () => {
+    jest.useFakeTimers();
+    let n = 0;
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      n++;
+      if (n === 1) return { ok: true, status: 200, json: () => hang(init) } as any;
+      return okResponse();
+    }) as any;
+    const { askGemini, REPLY_ATTEMPT_TIMEOUT_MS } = await load();
+
+    const pending = askGemini({ history: [], items });
+    await jest.advanceTimersByTimeAsync(REPLY_ATTEMPT_TIMEOUT_MS + 1);
+
+    await expect(pending).resolves.toMatchObject({ messages: ["Здравствуйте!"] });
+    expect(n).toBe(2);
+  });
+
+  it("повтор с подсказкой не уронил ответ: если на него не хватило времени, остаётся предыдущий", async () => {
+    jest.useFakeTimers();
+    let n = 0;
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      n++;
+      // Первый ответ — пустой JSON, ради него и нужен повтор; сам повтор зависает.
+      if (n === 1) return okResponse(JSON.stringify({ language: "ru", messages: [], handoff: false }));
+      return hang(init);
+    }) as any;
+    const { askGemini, REPLY_DEADLINE_MS } = await load();
+
+    const pending = askGemini({ history: [], items });
+    await jest.advanceTimersByTimeAsync(REPLY_DEADLINE_MS + 10_000);
+    const r = await pending;
+
+    // Не исключение: диалог просто передаётся координатору как «ИИ не сформировал ответ».
+    expect(r.messages).toEqual([]);
+    expect(r.suppressed).toBe("empty");
+  });
+
+  it("пределы можно задать переменными окружения", async () => {
+    jest.useFakeTimers();
+    process.env.GEMINI_REPLY_TIMEOUT_MS = "10000";
+    let n = 0;
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      n++;
+      return n === 1 ? hang(init) : okResponse();
+    }) as any;
+    const { askGemini } = await load();
+
+    const pending = askGemini({ history: [], items });
+    await jest.advanceTimersByTimeAsync(10_001);
+
+    await expect(pending).resolves.toMatchObject({ messages: ["Здравствуйте!"] });
+  });
+
+  it("у остальных задач предел щедрый и настраивается на вызове: generateWithFallback принимает timeoutMs и deadlineMs", async () => {
+    jest.useFakeTimers();
+    let attempts = 0;
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      attempts++;
+      return hang(init);
+    }) as any;
+    const { generateWithFallback, GeminiDeadlineError } = await load();
+
+    const outcome = generateWithFallback(contents, "sys", stubLogger(), { timeoutMs: 6_000, deadlineMs: 15_000 }).then(
+      () => "resolved",
+      (err) => err
+    );
+    await jest.advanceTimersByTimeAsync(20_000);
+
+    expect(await outcome).toBeInstanceOf(GeminiDeadlineError);
+    // 6 + 6 с потрачены, остаётся 3 с — это меньше разумной попытки, третий запрос уже не отправляется.
+    expect(attempts).toBe(2);
+  });
+
+  it.each([503, 429])("перегрузка модели (%i): сразу следующая модель, а не повтор той же модели в упрощённом виде", async (status) => {
+    const calls = mockGemini([{ ok: false, status }, { text: replyJson }]);
+    const { askGemini } = await load();
+
+    const r = await askGemini({ history: [], items });
+
+    expect(r.messages).toEqual(["Здравствуйте!"]);
+    // Раньше на каждый сбой уходил лишний запрос на ту же модель без схемы: впустую тратился дневной лимит.
+    expect(calls).toHaveLength(2);
+    expect(calls[1].url).not.toBe(calls[0].url);
+    expect(calls[1].body.generationConfig).toBeDefined();
+  });
+
+  it("с кэшем инструкции: зависший запрос идёт на следующую модель, а не повторяется на той же без кэша", async () => {
+    jest.useFakeTimers();
+    const urls: string[] = [];
+    global.fetch = jest.fn(async (url: string, init: any) => {
+      if (String(url).includes("cachedContents")) {
+        return { ok: true, status: 200, json: async () => ({ name: "cachedContents/test" }) } as any;
+      }
+      urls.push(String(url));
+      return urls.length === 1 ? hang(init) : okResponse();
+    }) as any;
+    const { askGemini, REPLY_ATTEMPT_TIMEOUT_MS } = await load();
+
+    const pending = askGemini({ history: [], items });
+    await jest.advanceTimersByTimeAsync(REPLY_ATTEMPT_TIMEOUT_MS + 1);
+    await pending;
+
+    expect(urls).toHaveLength(2);
+    expect(modelOf(urls[1])).not.toBe(modelOf(urls[0]));
+  });
+
+  it("долгий разбор без явного предела не обрывается раньше положенного (документы и планы думают минуту и больше)", async () => {
+    jest.useFakeTimers();
+    global.fetch = jest.fn(async (url: string) => {
+      if (String(url).includes("cachedContents")) return { ok: false, status: 500, text: async () => "no cache" } as any;
+      await new Promise((resolve) => setTimeout(resolve, 100_000));
+      return okResponse("готово");
+    }) as any;
+    const { generateWithFallback } = await load();
+
+    const pending = generateWithFallback(contents, "sys", stubLogger());
+    await jest.advanceTimersByTimeAsync(100_001);
+
+    await expect(pending).resolves.toMatchObject({ text: "готово" });
+  });
+});
