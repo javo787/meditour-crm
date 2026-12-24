@@ -18,7 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-export function Topbar({ dueCount = 0 }: { dueCount?: number }) {
+export function Topbar({ dueCount = 0, hideSettings = false }: { dueCount?: number; hideSettings?: boolean }) {
   const { data: session } = useSession();
   const name = session?.user?.name ?? "Координатор";
   const initials = name
@@ -31,7 +31,7 @@ export function Topbar({ dueCount = 0 }: { dueCount?: number }) {
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 sm:px-5">
       <div className="flex min-w-0 items-center gap-2">
-        <MobileNav dueCount={dueCount} />
+        <MobileNav dueCount={dueCount} hideSettings={hideSettings} />
         <SidebarToggle />
         {/* На телефоне название приложения и так видно в самой панели меню — тут важнее место для гамбургера */}
         <div className="hidden truncate text-sm text-muted-foreground sm:block">

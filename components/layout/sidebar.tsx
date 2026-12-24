@@ -6,9 +6,9 @@ import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { BrandMark } from "@/components/layout/brand-mark";
 import { NavBadge } from "@/components/layout/nav-badge";
-import { NAV_ITEMS } from "@/components/layout/nav-items";
+import { visibleNavItems } from "@/components/layout/nav-items";
 
-export function Sidebar({ dueCount = 0 }: { dueCount?: number }) {
+export function Sidebar({ dueCount = 0, hideSettings = false }: { dueCount?: number; hideSettings?: boolean }) {
   const pathname = usePathname();
 
   return (
@@ -21,7 +21,7 @@ export function Sidebar({ dueCount = 0 }: { dueCount?: number }) {
         <span className="text-sm font-semibold tracking-tight sidebar-collapsed:hidden">Meditur CRM</span>
       </div>
       <nav className="flex flex-1 flex-col gap-1 p-3">
-        {NAV_ITEMS.map((item) => {
+        {visibleNavItems(hideSettings).map((item) => {
           const active = item.exact
             ? pathname === item.href
             : pathname.startsWith(item.href);

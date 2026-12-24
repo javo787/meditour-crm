@@ -16,3 +16,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard/plans", label: "Планы", icon: FileText, exact: false },
   { href: "/dashboard/settings", label: "Настройки", icon: Settings, exact: false },
 ];
+
+export function visibleNavItems(hideSettings: boolean): NavItem[] {
+  return hideSettings ? NAV_ITEMS.filter((item) => item.href !== "/dashboard/settings") : NAV_ITEMS;
+}
