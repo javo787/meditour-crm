@@ -1,7 +1,12 @@
+import { headers } from "next/headers";
+import { getServerSession } from "next-auth";
+
 import { AppBadgeSync } from "@/components/layout/app-badge-sync";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
+import { authOptions } from "@/lib/auth";
 import { getDueTouchCount } from "@/lib/db";
+import { isSettingsHidden } from "@/lib/restricted";
 
 export const dynamic = "force-dynamic";
 
@@ -13,11 +18,14 @@ export default async function DashboardLayout({
   // Счётчик «касания на сегодня + просроченные» для меню и значка приложения.
   const dueCount = await getDueTouchCount();
 
+  const session = (await getServerSession(authOptions)) as { role?: string } | null;
+  const hideSettings = isSettingsHidden(headers(), session?.role);
+
   return (
     <div className="flex h-screen h-dvh overflow-hidden bg-background">
-      <Sidebar dueCount={dueCount} />
+      <Sidebar dueCount={dueCount} hideSettings={hideSettings} />
       <div className="flex flex-1 flex-col overflow-hidden">
-        <Topbar dueCount={dueCount} />
+        <Topbar dueCount={dueCount} hideSettings={hideSettings} />
         <main className="flex-1 overflow-hidden">{children}</main>
       </div>
       <AppBadgeSync count={dueCount} />

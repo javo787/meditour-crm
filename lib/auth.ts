@@ -78,7 +78,11 @@ export const authOptions: NextAuthOptions = {
         }
 
         const password = credentials?.password ?? "";
-        if (!password || !passwordMatches(password, expected)) {
+        // Второй пароль (необязательный) — для партнёра: без раздела «Настройки» на любом домене.
+        const partnerPassword = process.env.PARTNER_PASSWORD;
+        const isOwner = passwordMatches(password, expected);
+        const isPartner = !isOwner && !!partnerPassword && passwordMatches(password, partnerPassword);
+        if (!password || (!isOwner && !isPartner)) {
           registerFailure(key);
           return null;
         }
@@ -87,13 +91,18 @@ export const authOptions: NextAuthOptions = {
         const name =
           (credentials?.name ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_NAME_LENGTH) ||
           "Координатор Meditur";
-        return { id: "coordinator", name };
+        const user = isPartner ? { id: "partner", name, role: "partner" } : { id: "coordinator", name };
+        return user;
       },
     }),
   ],
   callbacks: {
-    async session({ session }) {
-      return session;
+    async jwt({ token, user }) {
+      if (user) token.role = (user as { role?: string }).role;
+      return token;
+    },
+    async session({ session, token }) {
+      return { ...session, role: token.role };
     },
   },
 };

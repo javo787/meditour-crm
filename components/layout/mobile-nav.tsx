@@ -8,13 +8,13 @@ import { Menu, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { BrandMark } from "@/components/layout/brand-mark";
 import { NavBadge } from "@/components/layout/nav-badge";
-import { NAV_ITEMS } from "@/components/layout/nav-items";
+import { visibleNavItems } from "@/components/layout/nav-items";
 
 // Sidebar (components/layout/sidebar.tsx) скрыт целиком ниже md — это его
 // замена: кнопка-гамбургер в Topbar + выезжающая панель с теми же
 // NAV_ITEMS. Без этого компонента на телефоне не было бы вообще никакого
 // способа перейти между Воронкой/Лидами/Настройками.
-export function MobileNav({ dueCount = 0 }: { dueCount?: number }) {
+export function MobileNav({ dueCount = 0, hideSettings = false }: { dueCount?: number; hideSettings?: boolean }) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
 
@@ -76,7 +76,7 @@ export function MobileNav({ dueCount = 0 }: { dueCount?: number }) {
               </button>
             </div>
             <div className="flex flex-1 flex-col gap-1 p-3">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems(hideSettings).map((item) => {
                 const active = item.exact ? pathname === item.href : pathname.startsWith(item.href);
                 const Icon = item.icon;
                 return (
