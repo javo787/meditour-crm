@@ -5,6 +5,7 @@ import { Activity, FlaskConical, HardDrive, ScrollText, Users, type LucideIcon }
 
 import { AiSettingsPanel } from "@/components/settings/ai-settings-panel";
 import { AiTestPanel } from "@/components/settings/ai-test-panel";
+import { ActivityPanel } from "@/components/settings/activity-panel";
 import { LogsPanel } from "@/components/settings/logs-panel";
 import { PlatformStatusPanel } from "@/components/settings/platform-status-panel";
 import { StoragePanel } from "@/components/settings/storage-panel";
@@ -32,7 +33,12 @@ const PANELS: Record<TabId, () => JSX.Element> = {
     </div>
   ),
   storage: () => <StoragePanel />,
-  logs: () => <LogsPanel />,
+  logs: () => (
+    <>
+      <LogsPanel />
+      <ActivityPanel />
+    </>
+  ),
   "ai-test": () => <AiTestPanel />,
 };
 
