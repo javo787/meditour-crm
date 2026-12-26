@@ -1,3 +1,4 @@
+import { recordActivity, visitor } from "@/lib/activity";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
@@ -91,6 +92,9 @@ export const authOptions: NextAuthOptions = {
         const name =
           (credentials?.name ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_NAME_LENGTH) ||
           "Координатор Meditur";
+        if (isPartner) {
+          void recordActivity({ kind: "login", path: "/login", ...visitor((req?.headers ?? {}) as Record<string, unknown>) });
+        }
         const user = isPartner ? { id: "partner", name, role: "partner" } : { id: "coordinator", name };
         return user;
       },

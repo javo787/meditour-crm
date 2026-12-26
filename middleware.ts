@@ -4,8 +4,28 @@ import { withAuth } from "next-auth/middleware";
 import { isSettingsHidden } from "@/lib/restricted";
 
 export default withAuth(
-  function middleware(req) {
+  function middleware(req, event) {
     const { pathname } = req.nextUrl;
+    // Изменения партнёра пишем в журнал действий. Базы здесь нет, поэтому зовём свой же маршрут.
+    if (
+      req.nextauth.token?.role === "partner" &&
+      pathname.startsWith("/api/") &&
+      pathname !== "/api/activity" &&
+      !["GET", "HEAD", "OPTIONS"].includes(req.method)
+    ) {
+      event.waitUntil(
+        fetch(`http://127.0.0.1:${process.env.PORT || 3000}/api/activity`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            cookie: req.headers.get("cookie") ?? "",
+            "user-agent": req.headers.get("user-agent") ?? "",
+            "x-forwarded-for": req.headers.get("x-forwarded-for") ?? "",
+          },
+          body: JSON.stringify({ path: pathname, method: req.method }),
+        }).catch((err) => console.error("[activity] middleware:", String(err))),
+      );
+    }
     const isSettings = pathname.startsWith("/dashboard/settings") || pathname.startsWith("/api/settings");
     if (!isSettings || !isSettingsHidden(req.headers, req.nextauth.token?.role)) return;
     if (pathname.startsWith("/api/")) return NextResponse.json({ error: "Нет доступа" }, { status: 403 });
