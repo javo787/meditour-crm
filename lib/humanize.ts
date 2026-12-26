@@ -142,8 +142,21 @@ export function limitExclamations(bubbles: string[]): string[] {
   );
 }
 
+// В переписке люди не ставят точку в конце сообщения — с ней ответ выглядит
+// сухо и «машинно». Убираем ровно одну точку в самом конце (в том числе перед
+// эмодзи, закрывающей скобкой или *выделением*). Точки внутри текста, «?», «!»,
+// многоточия и сокращения («и т.д.», «2024 г.») не трогаем.
+const TRAILING_PERIOD_RE =
+  /(?<=[^.\s])(?<!(?<!\p{L})(?:т\.\s?[дпе]|др|пр|г|гг|ғ|ҳ\.к|h\.k))\.(?=[*_~»"”')\]]*(?:[\s\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\uFE0F\u200D]*)$)/u;
+
+export function stripTrailingPeriod(text: string): string {
+  return text.replace(TRAILING_PERIOD_RE, "");
+}
+
+// Порядок важен: точку убираем последней — limitExclamations превращает
+// лишние «!» в точки.
 function polishBubbles(bubbles: string[]): string[] {
-  return limitExclamations(splitLongBubbles(bubbles));
+  return limitExclamations(splitLongBubbles(bubbles)).map(stripTrailingPeriod);
 }
 
 export function parseModelReply(raw: string): ParsedReply {

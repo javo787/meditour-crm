@@ -58,7 +58,7 @@ describe("askGemini (structured output)", () => {
 
     const r = await askGemini({ history: [], items });
 
-    expect(r.messages).toEqual(["Вижу заключение, спасибо.", "Передаю врачам в Индии."]);
+    expect(r.messages).toEqual(["Вижу заключение, спасибо", "Передаю врачам в Индии"]);
     expect(r.handoff).toBe(true);
     expect(r.suppressed).toBeUndefined();
     const sent = calls[0].body;
@@ -83,7 +83,7 @@ describe("askGemini (structured output)", () => {
 
     const r = await askGemini({ history: [], items });
 
-    expect(r.messages).toEqual(["Документы получил, спасибо."]);
+    expect(r.messages).toEqual(["Документы получил, спасибо"]);
     expect(r.handoff).toBe(true); // handoff из первой попытки не теряется
     expect(calls).toHaveLength(2);
     const lastTurn = calls[1].body.contents.at(-1);
