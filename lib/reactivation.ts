@@ -12,6 +12,8 @@ export const MAX_ATTEMPTS = 2;
 export const ATTEMPT_GAP_DAYS = 7;
 export const SILENCE_DAYS = 7;
 export const WARM_SILENCE_DAYS = 3;
+/** Через сколько дней снова смотреть на лида, которому ИИ не нашёл что написать. */
+export const SKIP_RECHECK_DAYS = 14;
 
 const EXCLUDED_TAG_RE = /личн|партн|тест|не писать|спам/i;
 const DAY_MS = 86_400_000;
@@ -62,9 +64,14 @@ export function assessLead(lead: Lead, messages: ChatMessage[], records: Reactiv
   if (sent.some((r) => now.getTime() - Date.parse(r.sentAt!) < ATTEMPT_GAP_DAYS * DAY_MS)) {
     return no("с прошлого сообщения не прошла неделя");
   }
-  if (records.some((r) => ["draft", "sending", "skipped"].includes(r.status) && r.basedOnMessageAt === last.at)) {
-    return no("уже разобран");
-  }
+  const handled = records.some(
+    (r) =>
+      r.basedOnMessageAt === last.at &&
+      (r.status === "draft" ||
+        r.status === "sending" ||
+        (r.status === "skipped" && now.getTime() - Date.parse(r.createdAt) < SKIP_RECHECK_DAYS * DAY_MS))
+  );
+  if (handled) return no("уже разобран");
 
   const stageScore = warmStage ? 100 : lead.stage === "consult_scheduled" || lead.stage === "consult_done" ? 60 : 0;
   const hasDocuments = chat.some(

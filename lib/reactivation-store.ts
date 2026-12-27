@@ -32,6 +32,12 @@ export async function patchReactivation(id: string, patch: Partial<Omit<Reactiva
   await (await collection()).updateOne({ _id: new ObjectId(id) }, { $set: patch });
 }
 
+/** Списывает черновик, только пока он черновик: уже отправленное не перетираем. */
+export async function markStale(id: string): Promise<void> {
+  if (!ObjectId.isValid(id)) return;
+  await (await collection()).updateOne({ _id: new ObjectId(id), status: "draft" }, { $set: { status: "stale" } });
+}
+
 /** Атомарно забирает черновик на отправку; false — его уже отправили или отменили. */
 export async function claimDraft(id: string): Promise<boolean> {
   if (!ObjectId.isValid(id)) return false;

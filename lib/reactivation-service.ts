@@ -22,6 +22,7 @@ import {
   insertReactivation,
   listReactivations,
   markReplied,
+  markStale,
   patchReactivation,
 } from "@/lib/reactivation-store";
 import { notifyCoordinator, type AlertLead } from "@/lib/telegram-alerts";
@@ -89,7 +90,9 @@ export async function generateBatch(now: Date = new Date()): Promise<BatchResult
     const records = await listReactivations();
     const used = usage(records, now);
     const room = Math.min(BATCH_SIZE, DAILY_LIMIT - used.drafts, DAILY_AI_CALLS - used.calls);
-    if (room <= 0) return { created: 0, skipped: 0, done: true };
+    if (room <= 0) {
+      return { created: 0, skipped: 0, done: true, error: "На сегодня лимит черновиков исчерпан, продолжим завтра" };
+    }
 
     const candidates = await findCandidates(await getLeads(), records, now);
     const result: BatchResult = { created: 0, skipped: 0, done: false };
@@ -152,7 +155,7 @@ export async function sendReactivation(
 
     const chat = realMessages(await getMessages(lead.id));
     if (chat[chat.length - 1]?.at !== record.basedOnMessageAt) {
-      await patchReactivation(id, { status: "stale" });
+      await markStale(id);
       return refuse(409, "В переписке появилось новое сообщение, черновик устарел");
     }
     const text = input.text.trim();
@@ -178,7 +181,7 @@ export async function sendReactivation(
       stageAtSend: lead.stage,
       aiContinues: input.aiContinues,
     });
-    if (lead.aiPaused === input.aiContinues) {
+    if (Boolean(lead.aiPaused) === input.aiContinues) {
       await updateLead(lead.id, { aiPaused: !input.aiContinues });
       await addMessage(
         lead.id,
@@ -195,7 +198,7 @@ export async function sendReactivation(
 export async function dismissForever(leadId: string): Promise<void> {
   await updateLead(leadId, { reactivationOptOut: true });
   const drafts = (await listReactivations()).filter((r) => r.leadId === leadId && r.status === "draft");
-  for (const record of drafts) await patchReactivation(record.id, { status: "stale" });
+  for (const record of drafts) await markStale(record.id);
 }
 
 export async function restoreLead(leadId: string): Promise<void> {
@@ -243,7 +246,7 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
     const chat = realMessages(messages.get(record.leadId) ?? []);
     const last = chat[chat.length - 1];
     if (!lead || !isOpen(lead) || last?.at !== record.basedOnMessageAt) {
-      await patchReactivation(record.id, { status: "stale" });
+      await markStale(record.id);
       continue;
     }
     drafts.push({

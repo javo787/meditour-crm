@@ -50,6 +50,10 @@ jest.mock("@/lib/reactivation-store", () => ({
   patchReactivation: jest.fn(async (id: string, patch: Partial<Reactivation>) => {
     Object.assign(state.records.find((r) => r.id === id)!, patch);
   }),
+  markStale: jest.fn(async (id: string) => {
+    const record = state.records.find((r) => r.id === id && r.status === "draft");
+    if (record) record.status = "stale";
+  }),
   claimDraft: jest.fn(async (id: string) => {
     const record = state.records.find((r) => r.id === id && r.status === "draft");
     if (!record) return false;
@@ -152,6 +156,16 @@ describe("generateBatch", () => {
   });
 });
 
+describe("daily limit", () => {
+  it("says why nothing more is prepared", async () => {
+    for (let i = 0; i < 15; i++) addDraft(`s${i}`, { status: "sent", sentAt: at(3600 + i) });
+    addLead("a");
+    const result = await generateBatch(NOW);
+    expect(result).toMatchObject({ created: 0, done: true });
+    expect(result.error).toMatch(/лимит/);
+  });
+});
+
 describe("sendReactivation", () => {
   beforeEach(() => {
     addLead("a", { aiPaused: true });
@@ -171,6 +185,12 @@ describe("sendReactivation", () => {
   });
 
   it("keeps the AI paused when asked to", async () => {
+    await sendReactivation("d-a", { ...input, aiContinues: false }, NOW);
+    expect(state.leads[0].aiPaused).toBe(true);
+  });
+
+  it("pauses the AI on a lead that has no pause flag yet", async () => {
+    state.leads[0].aiPaused = undefined as unknown as boolean;
     await sendReactivation("d-a", { ...input, aiContinues: false }, NOW);
     expect(state.leads[0].aiPaused).toBe(true);
   });
@@ -229,6 +249,19 @@ describe("board and replies", () => {
     expect(board.drafts[0]).toMatchObject({ silentDays: 20, aiContinues: true });
     expect(board.drafts[0].recent).toEqual([{ from: "patient", text: "салом", at: daysAgo(20) }]);
     expect(board.window.open).toBe(true);
+  });
+
+  it("does not overwrite a message sent while the board was loading", async () => {
+    addLead("a");
+    addDraft("a");
+    const store = jest.requireMock("@/lib/reactivation-store");
+    store.getMessagesByLeadIds.mockImplementationOnce(async () => {
+      // Пока доска читала переписку, черновик успели отправить.
+      Object.assign(state.records[0], { status: "sent", sentAt: NOW.toISOString() });
+      return new Map([["a", [{ id: "x", leadId: "a", from: "ai", text: "Салом", at: NOW.toISOString() }]]]);
+    });
+    await getBoard(NOW);
+    expect(state.records[0].status).toBe("sent");
   });
 
   it("excludes a lead forever", async () => {

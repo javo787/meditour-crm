@@ -121,6 +121,7 @@ export function ReactivationBoard({ board }: { board: Board }) {
                 open={hours.open}
                 cooldown={cooldown}
                 onSent={() => {
+                  setProgress("");
                   setCooldown(SEND_GAP_SECONDS);
                   router.refresh();
                 }}

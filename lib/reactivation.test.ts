@@ -111,8 +111,13 @@ describe("assessLead", () => {
   });
 
   it.each(["draft", "sending", "skipped"] as const)("does not redo a %s for the same chat state", (status) => {
-    const records = [record({ status, basedOnMessageAt: chat[1].at })];
+    const records = [record({ status, basedOnMessageAt: chat[1].at, createdAt: daysAgo(1) })];
     expect(assessLead(lead(), chat, records, NOW).eligible).toBe(false);
+  });
+
+  it("looks again at a skipped lead after two weeks", () => {
+    const records = [record({ status: "skipped", basedOnMessageAt: chat[1].at, createdAt: daysAgo(15), sentAt: undefined })];
+    expect(assessLead(lead(), chat, records, NOW).eligible).toBe(true);
   });
 
   it("drafts again when the chat moved on since the skip", () => {
