@@ -98,12 +98,14 @@ describe("draftReactivation", () => {
     expect(options).toMatchObject({ keepGenerationConfig: true });
   });
 
-  it("asks for quick thinking and does not wait for minutes", async () => {
+  it("keeps the normal thinking level and does not cut a slow model off early", async () => {
     answer({ action: "skip", reason: "x", language: "ru", message: "" });
     await run();
     const options = gen.mock.calls[0][3];
-    expect(options.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "low" });
-    expect(options).toMatchObject({ timeoutMs: 60_000, deadlineMs: 150_000 });
+    // Низкий уровень и короткий предел ухудшают текст: предел уводит на более слабую запасную модель.
+    expect(options.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "medium" });
+    expect(options.timeoutMs).toBeUndefined();
+    expect(options.deadlineMs).toBeUndefined();
   });
 
   const write = (message: string) => ({ text: JSON.stringify({ action: "write", reason: "r", language: "tg", message }), model: "m" });

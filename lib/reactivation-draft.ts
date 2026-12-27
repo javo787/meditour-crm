@@ -12,9 +12,6 @@ const log = createLogger("reactivation-draft");
 
 const HISTORY_LIMIT = 30;
 const MAX_TEXT = 350;
-// Короткое сообщение не требует долгих раздумий: без этого один черновик готовился 1–2 минуты.
-const ATTEMPT_TIMEOUT_MS = 60_000;
-const DEADLINE_MS = 150_000;
 
 export const REACTIVATION_PROMPT = [
   "Ты готовишь ОДНО сообщение в WhatsApp от координационного центра Meditur HBG (лечение в Индии)",
@@ -133,11 +130,11 @@ async function askModel(request: string): Promise<DraftResult> {
         temperature: 0.6,
         responseMimeType: "application/json",
         responseSchema: SCHEMA,
-        thinkingConfig: { thinkingLevel: "low" },
+        // Качество важнее скорости (подготовка идёт в фоне). Задано явно: у запасной flash-lite
+        // уровень по умолчанию минимальный.
+        thinkingConfig: { thinkingLevel: "medium" },
       },
       keepGenerationConfig: true,
-      timeoutMs: ATTEMPT_TIMEOUT_MS,
-      deadlineMs: DEADLINE_MS,
     }
   );
 

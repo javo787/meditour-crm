@@ -2,7 +2,7 @@ import {
   dismissForever,
   getBoard,
   restoreLead,
-  rewriteDraft,
+  startRewrite,
   sendReactivation,
   startGeneration,
 } from "@/lib/reactivation-service";
@@ -11,7 +11,7 @@ import { GET, POST } from "../route";
 jest.mock("@/lib/reactivation-service", () => ({
   getBoard: jest.fn(async () => ({ drafts: [] })),
   startGeneration: jest.fn(() => ({ running: true, created: 0, skipped: 0 })),
-  rewriteDraft: jest.fn(async () => ({ ok: true })),
+  startRewrite: jest.fn(async () => ({ ok: true })),
   sendReactivation: jest.fn(async () => ({ ok: false, status: 429, error: "Подождите 10 с" })),
   dismissForever: jest.fn(),
   restoreLead: jest.fn(),
@@ -39,7 +39,7 @@ describe("/api/reactivation", () => {
 
   it("rewrites a draft", async () => {
     expect((await post({ action: "rewrite", id: "r1" })).status).toBe(200);
-    expect(rewriteDraft).toHaveBeenCalledWith("r1");
+    expect(startRewrite).toHaveBeenCalledWith("r1");
   });
 
   it("opts a lead out and back", async () => {

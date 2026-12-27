@@ -50,12 +50,13 @@ export function ReactivationBoard({ board }: { board: Board }) {
   const job = board.generation;
   const preparing = starting || Boolean(job?.running);
 
-  // Подготовка идёт на сервере; экран только подтягивает то, что уже готово.
+  // ИИ работает на сервере; экран только подтягивает то, что уже готово.
+  const working = Boolean(job?.running) || board.drafts.some((d) => d.rewriting);
   useEffect(() => {
-    if (!job?.running) return;
+    if (!working) return;
     const timer = setInterval(() => router.refresh(), 5000);
     return () => clearInterval(timer);
-  }, [job?.running, router]);
+  }, [working, router]);
 
   async function prepare() {
     setStarting(true);
@@ -186,12 +187,10 @@ function DraftCard({
   const [editing, setEditing] = useState(false);
   const [aiContinues, setAiContinues] = useState(draft.aiContinues);
   const [busy, setBusy] = useState(false);
-  const [rewriting, setRewriting] = useState(false);
   const [error, setError] = useState("");
 
   async function run(body: Record<string, unknown>, then: () => void) {
     setBusy(true);
-    setRewriting(body.action === "rewrite");
     setError("");
     try {
       await call(body);
@@ -201,7 +200,6 @@ function DraftCard({
       onChanged();
     }
     setBusy(false);
-    setRewriting(false);
   }
 
   return (
@@ -228,6 +226,11 @@ function DraftCard({
         <p className="whitespace-pre-wrap break-words rounded-md bg-secondary p-3 text-sm">{text}</p>
       )}
       <p className="text-xs text-muted-foreground">Повод: {draft.reason}</p>
+      {draft.note && (
+        <p className="text-xs text-amber-600 dark:text-amber-400" role="status">
+          {draft.note}
+        </p>
+      )}
 
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={aiContinues} onChange={(e) => setAiContinues(e.target.checked)} />
@@ -243,7 +246,7 @@ function DraftCard({
       <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
-          disabled={busy || !open || cooldown > 0 || !text.trim()}
+          disabled={busy || draft.rewriting || !open || cooldown > 0 || !text.trim()}
           onClick={() => run({ action: "send", id: draft.id, text, aiContinues }, onSent)}
         >
           <Send className="h-3.5 w-3.5" />
@@ -252,9 +255,14 @@ function DraftCard({
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(!editing)}>
           {editing ? "Готово" : "Исправить"}
         </Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => run({ action: "rewrite", id: draft.id }, onChanged)}>
-          {rewriting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          Переписать
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || draft.rewriting}
+          onClick={() => run({ action: "rewrite", id: draft.id }, onChanged)}
+        >
+          {draft.rewriting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {draft.rewriting ? "Переписываю…" : "Переписать"}
         </Button>
         <Button
           size="sm"

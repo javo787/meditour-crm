@@ -6,7 +6,7 @@ import {
   generateDrafts,
   getBoard,
   handlePatientReply,
-  rewriteDraft,
+  startRewrite,
   sendReactivation,
   startGeneration,
 } from "@/lib/reactivation-service";
@@ -124,6 +124,7 @@ beforeEach(() => {
   state.records = [];
   jest.clearAllMocks();
   delete (globalThis as { reactivationGeneration?: unknown }).reactivationGeneration;
+  delete (globalThis as { reactivationRewrites?: unknown }).reactivationRewrites;
   send.mockResolvedValue(undefined);
   draft.mockResolvedValue({ action: "write", text: "Салом", language: "tg", reason: "повод" });
 });
@@ -206,25 +207,51 @@ describe("startGeneration", () => {
   });
 });
 
-describe("rewriteDraft", () => {
+describe("startRewrite", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const card = async () => (await getBoard(NOW)).drafts[0];
+
   beforeEach(() => {
     addLead("a");
     addDraft("a");
   });
 
-  it("replaces the text, telling the AI what was not liked", async () => {
-    draft.mockResolvedValueOnce({ action: "write", text: "Нав", language: "tg", reason: "другой повод" });
-    await expect(rewriteDraft("d-a", NOW)).resolves.toEqual({ ok: true });
+  it("answers at once and replaces the text in the background", async () => {
+    let finish!: () => void;
+    draft.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ action: "write", text: "Нав", language: "tg", reason: "другой повод" });
+        })
+    );
+
+    await expect(startRewrite("d-a", NOW)).resolves.toEqual({ ok: true });
+    await expect(startRewrite("d-a", NOW)).resolves.toEqual({ ok: true });
+    expect(await card()).toMatchObject({ rewriting: true, text: "Салом, МРТ доред?" });
+
+    finish();
+    await settle();
+    expect(draft).toHaveBeenCalledTimes(1);
     expect(draft.mock.calls[0][0]).toMatchObject({ previous: "Салом, МРТ доред?" });
-    expect(state.records[0]).toMatchObject({ status: "draft", text: "Нав", reason: "другой повод" });
+    expect(await card()).toMatchObject({ rewriting: false, text: "Нав", reason: "другой повод" });
   });
 
-  it("keeps the old draft when the AI would not write or does not answer", async () => {
+  it("keeps the old draft and says why when the AI would not write or does not answer", async () => {
     draft.mockResolvedValueOnce({ action: "skip", reason: "отказался" });
-    await expect(rewriteDraft("d-a", NOW)).resolves.toMatchObject({ ok: false, error: expect.stringContaining("отказался") });
+    await startRewrite("d-a", NOW);
+    await settle();
+    expect(await card()).toMatchObject({ text: "Салом, МРТ доред?", note: expect.stringContaining("отказался") });
+
     draft.mockRejectedValueOnce(new Error("429"));
-    await expect(rewriteDraft("d-a", NOW)).resolves.toMatchObject({ ok: false, status: 502 });
-    expect(state.records[0]).toMatchObject({ status: "draft", text: "Салом, МРТ доред?" });
+    await startRewrite("d-a", NOW);
+    await settle();
+    expect(await card()).toMatchObject({ rewriting: false, note: expect.stringContaining("ИИ сейчас не отвечает") });
+  });
+
+  it("refuses a stale draft straight away", async () => {
+    state.messages.push({ id: "new", leadId: "a", from: "patient", text: "я тут", at: at(60) });
+    await expect(startRewrite("d-a", NOW)).resolves.toMatchObject({ ok: false, status: 409 });
+    expect(draft).not.toHaveBeenCalled();
   });
 });
 

@@ -89,7 +89,18 @@ export interface Generation {
 const AI_DOWN = "ИИ сейчас не отвечает (возможно, кончился лимит). Попробуйте позже";
 
 // Один процесс сервера, но страницы и маршруты Next могут получить разные копии модуля.
-const store = globalThis as typeof globalThis & { reactivationGeneration?: Generation };
+const store = globalThis as typeof globalThis & {
+  reactivationGeneration?: Generation;
+  reactivationRewrites?: Map<string, Rewrite>;
+};
+
+/** Идущее «Переписать» или то, почему текст не изменился. */
+interface Rewrite {
+  running: boolean;
+  note?: string;
+}
+
+const rewrites = () => (store.reactivationRewrites ??= new Map<string, Rewrite>());
 
 const newGeneration = (now: Date): Generation => ({
   running: true,
@@ -236,36 +247,48 @@ export async function sendReactivation(
   });
 }
 
-/** «Переписать»: новый вариант того же черновика. */
-export async function rewriteDraft(id: string, now: Date = new Date()): Promise<SendResult> {
+/** «Переписать»: новый вариант того же черновика. Отвечает сразу, ИИ работает в фоне. */
+export async function startRewrite(id: string, now: Date = new Date()): Promise<SendResult> {
+  if (rewrites().get(id)?.running) return { ok: true };
+  const job: Rewrite = { running: true };
+  rewrites().set(id, job);
+  const stop = (result: SendResult) => {
+    rewrites().delete(id);
+    return result;
+  };
+
   const records = await listReactivations();
   const record = records.find((r) => r.id === id);
-  if (!record || record.status !== "draft") return refuse(409, "Это сообщение уже отправлено или устарело");
+  if (!record || record.status !== "draft") return stop(refuse(409, "Это сообщение уже отправлено или устарело"));
   const lead = await getLead(record.leadId);
-  if (!lead || !isOpen(lead)) return refuse(409, "Лид закрыт или отмечен «не писать»");
+  if (!lead || !isOpen(lead)) return stop(refuse(409, "Лид закрыт или отмечен «не писать»"));
   const chat = realMessages(await getMessages(lead.id));
   const last = chat[chat.length - 1];
   if (!last || last.at !== record.basedOnMessageAt) {
     await markStale(id);
-    return refuse(409, "В переписке появилось новое сообщение, черновик устарел");
+    return stop(refuse(409, "В переписке появилось новое сообщение, черновик устарел"));
   }
 
-  try {
-    const draft = await draftReactivation({
-      lead,
-      messages: chat,
-      silentDays: Math.floor((now.getTime() - Date.parse(last.at)) / DAY_MS),
-      attempt: attemptNumber(records, lead.id, chat),
-      now,
-      previous: record.text,
+  void draftReactivation({
+    lead,
+    messages: chat,
+    silentDays: Math.floor((now.getTime() - Date.parse(last.at)) / DAY_MS),
+    attempt: attemptNumber(records, lead.id, chat),
+    now,
+    previous: record.text,
+  })
+    .then(async (draft) => {
+      if (draft.action !== "write") job.note = `ИИ советует не писать: ${draft.reason}`;
+      else await replaceDraft(id, { text: draft.text, reason: draft.reason, language: draft.language });
+    })
+    .catch((err) => {
+      log.error("не удалось переписать", { leadId: lead.id, message: err instanceof Error ? err.message : String(err) });
+      job.note = AI_DOWN;
+    })
+    .finally(() => {
+      job.running = false;
     });
-    if (draft.action !== "write") return refuse(409, `ИИ советует не писать: ${draft.reason}`);
-    const saved = await replaceDraft(id, { text: draft.text, reason: draft.reason, language: draft.language });
-    return saved ? { ok: true } : refuse(409, "Это сообщение уже отправлено или устарело");
-  } catch (err) {
-    log.error("не удалось переписать", { leadId: lead.id, message: err instanceof Error ? err.message : String(err) });
-    return refuse(502, AI_DOWN);
-  }
+  return { ok: true };
 }
 
 /** «Не писать»: лид больше не попадает в «Возврат». */
@@ -294,6 +317,10 @@ export interface BoardDraft {
   text: string;
   reason: string;
   aiContinues: boolean;
+  /** ИИ сейчас переписывает этот черновик. */
+  rewriting: boolean;
+  /** Почему «Переписать» не изменило текст. */
+  note?: string;
   recent: Array<{ from: ChatMessage["from"]; text: string; at: string }>;
 }
 
@@ -334,6 +361,8 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
       text: record.text,
       reason: record.reason,
       aiContinues: !lead.aiPaused,
+      rewriting: Boolean(rewrites().get(record.id)?.running),
+      note: rewrites().get(record.id)?.note,
       recent: chat.slice(-3).map((m) => ({ from: m.from, text: messageTextForModel(m), at: m.at })),
     });
   }

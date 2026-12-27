@@ -5,7 +5,7 @@ import {
   dismissForever,
   getBoard,
   restoreLead,
-  rewriteDraft,
+  startRewrite,
   sendReactivation,
   startGeneration,
 } from "@/lib/reactivation-service";
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     const result =
       body.action === "send"
         ? await sendReactivation(body.id, { text: body.text, aiContinues: body.aiContinues })
-        : await rewriteDraft(body.id);
+        : await startRewrite(body.id);
     return result.ok
       ? NextResponse.json({ ok: true })
       : NextResponse.json({ error: result.error }, { status: result.status });
