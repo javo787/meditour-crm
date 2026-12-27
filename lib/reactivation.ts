@@ -81,10 +81,11 @@ export function reactivationStats(
   leadsById: Map<string, Lead>
 ): { sent: number; replied: number; advanced: number } {
   const sent = records.filter((r) => r.sentAt);
+  const people = (list: Reactivation[]) => new Set(list.map((r) => r.leadId)).size;
   const advanced = sent.filter((r) => {
     const stage = leadsById.get(r.leadId)?.stage;
     if (!stage || !r.stageAtSend) return false;
     return STAGE_ORDER.indexOf(stage) > STAGE_ORDER.indexOf(r.stageAtSend);
   });
-  return { sent: sent.length, replied: sent.filter((r) => r.repliedAt).length, advanced: advanced.length };
+  return { sent: people(sent), replied: people(sent.filter((r) => r.repliedAt)), advanced: people(advanced) };
 }
