@@ -11,6 +11,7 @@ import {
   startGeneration,
 } from "@/lib/reactivation-service";
 import { notifyCoordinator } from "@/lib/telegram-alerts";
+import { ensureTranscriptsForLead } from "@/lib/transcription";
 import type { ChatMessage, Lead, Reactivation } from "@/lib/types";
 
 // 14:00 в Душанбе — внутри окна отправки.
@@ -79,10 +80,16 @@ jest.mock("@/lib/reactivation-store", () => ({
 
 jest.mock("@/lib/reactivation", () => ({ ...jest.requireActual("@/lib/reactivation"), DRAFT_GAP_MS: 7 }));
 jest.mock("@/lib/evolution", () => ({ sendWhatsAppText: jest.fn() }));
+jest.mock("@/lib/transcription", () => ({ ensureTranscriptsForLead: jest.fn() }));
 jest.mock("@/lib/reactivation-draft", () => ({ draftReactivation: jest.fn() }));
 jest.mock("@/lib/telegram-alerts", () => ({ notifyCoordinator: jest.fn() }));
 
 const send = sendWhatsAppText as jest.Mock;
+const transcribe = ensureTranscriptsForLead as jest.Mock;
+/** Расшифровка меняет сообщение в базе: ранее прочитанный объект остаётся без текста. */
+const hearVoices = async () => {
+  state.messages[0] = { ...state.messages[0], transcript: { text: "боли в спине" } as never };
+};
 const draft = draftReactivation as jest.Mock;
 
 function addLead(id: string, patch: Partial<Lead> = {}) {
@@ -182,6 +189,35 @@ describe("generateDrafts", () => {
   });
 });
 
+describe("voice messages", () => {
+  it("are transcribed before writing, and the draft sees the text", async () => {
+    addLead("a");
+    transcribe.mockImplementationOnce(hearVoices);
+    await generateDrafts(NOW);
+    expect(transcribe).toHaveBeenCalledWith("a", { limit: 10, concurrency: 1 });
+    expect(draft.mock.calls[0][0].messages[0].transcript).toMatchObject({ text: "боли в спине" });
+  });
+
+  it("leave a lead alone who wrote while they were being transcribed", async () => {
+    addLead("a");
+    transcribe.mockImplementationOnce(async () => {
+      state.messages.push({ id: "new", leadId: "a", from: "patient", text: "я тут", at: NOW.toISOString() });
+    });
+    await expect(generateDrafts(NOW)).resolves.toMatchObject({ created: 0, skipped: 0 });
+    expect(draft).not.toHaveBeenCalled();
+    expect(state.records).toEqual([]);
+  });
+
+  it("are transcribed before rewriting too", async () => {
+    addLead("a");
+    addDraft("a");
+    transcribe.mockImplementationOnce(hearVoices);
+    await startRewrite("d-a", NOW);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(draft.mock.calls[0][0].messages[0].transcript).toMatchObject({ text: "боли в спине" });
+  });
+});
+
 describe("startGeneration", () => {
   it("answers at once, works on in the background and does not start twice", async () => {
     addLead("a");
@@ -246,6 +282,13 @@ describe("startRewrite", () => {
     await startRewrite("d-a", NOW);
     await settle();
     expect(await card()).toMatchObject({ rewriting: false, note: expect.stringContaining("ИИ сейчас не отвечает") });
+  });
+
+  it("does not get stuck on «переписываю» when the database fails", async () => {
+    const store = jest.requireMock("@/lib/reactivation-store");
+    store.listReactivations.mockRejectedValueOnce(new Error("db"));
+    await expect(startRewrite("d-a", NOW)).rejects.toThrow("db");
+    expect(await card()).toMatchObject({ rewriting: false });
   });
 
   it("refuses a stale draft straight away", async () => {

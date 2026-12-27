@@ -27,6 +27,7 @@ import {
   replaceDraft,
 } from "@/lib/reactivation-store";
 import { notifyCoordinator, type AlertLead } from "@/lib/telegram-alerts";
+import { ensureTranscriptsForLead } from "@/lib/transcription";
 import { messageTextForModel } from "@/lib/transcripts";
 import type { ChatMessage, Lead, Reactivation, Stage } from "@/lib/types";
 
@@ -111,6 +112,12 @@ const newGeneration = (now: Date): Generation => ({
 
 const patientMessages = (chat: ChatMessage[]) => chat.filter((m) => m.from === "patient");
 
+/** Переписка с расшифрованными голосовыми: без этого ИИ не знает, что человек сказал. */
+async function chatWithVoices(leadId: string): Promise<ChatMessage[]> {
+  await ensureTranscriptsForLead(leadId, { limit: 10, concurrency: 1 });
+  return realMessages(await getMessages(leadId));
+}
+
 /** Какая это по счёту попытка достучаться после последнего сообщения пациента. */
 function attemptNumber(records: Reactivation[], leadId: string, chat: ChatMessage[]): number {
   const lastPatientAt = patientMessages(chat).at(-1)!.at;
@@ -133,8 +140,11 @@ export async function generateDrafts(now: Date = new Date(), job: Generation = n
       if (drafts <= 0 || calls <= 0) break;
       if (job.created + job.skipped > 0) await new Promise((resolve) => setTimeout(resolve, DRAFT_GAP_MS));
       try {
-        const attempt = attemptNumber(records, lead.id, chat);
-        const draft = await draftReactivation({ lead, messages: chat, silentDays, attempt, now });
+        const heard = await chatWithVoices(lead.id);
+        // Пока расшифровывали, пациент мог написать: тогда возвращать его уже не нужно.
+        if (heard.at(-1)?.at !== chat[chat.length - 1].at) continue;
+        const attempt = attemptNumber(records, lead.id, heard);
+        const draft = await draftReactivation({ lead, messages: heard, silentDays, attempt, now });
         calls--;
         await insertReactivation({
           leadId: lead.id,
@@ -249,34 +259,35 @@ export async function sendReactivation(
 
 /** «Переписать»: новый вариант того же черновика. Отвечает сразу, ИИ работает в фоне. */
 export async function startRewrite(id: string, now: Date = new Date()): Promise<SendResult> {
-  if (rewrites().get(id)?.running) return { ok: true };
-  const job: Rewrite = { running: true };
-  rewrites().set(id, job);
-  const stop = (result: SendResult) => {
-    rewrites().delete(id);
-    return result;
-  };
-
   const records = await listReactivations();
   const record = records.find((r) => r.id === id);
-  if (!record || record.status !== "draft") return stop(refuse(409, "Это сообщение уже отправлено или устарело"));
+  if (!record || record.status !== "draft") return refuse(409, "Это сообщение уже отправлено или устарело");
   const lead = await getLead(record.leadId);
-  if (!lead || !isOpen(lead)) return stop(refuse(409, "Лид закрыт или отмечен «не писать»"));
+  if (!lead || !isOpen(lead)) return refuse(409, "Лид закрыт или отмечен «не писать»");
   const chat = realMessages(await getMessages(lead.id));
   const last = chat[chat.length - 1];
   if (!last || last.at !== record.basedOnMessageAt) {
     await markStale(id);
-    return stop(refuse(409, "В переписке появилось новое сообщение, черновик устарел"));
+    return refuse(409, "В переписке появилось новое сообщение, черновик устарел");
   }
 
-  void draftReactivation({
-    lead,
-    messages: chat,
-    silentDays: Math.floor((now.getTime() - Date.parse(last.at)) / DAY_MS),
-    attempt: attemptNumber(records, lead.id, chat),
-    now,
-    previous: record.text,
-  })
+  // Отмечаем после проверок и без await до запуска: двойное нажатие не запустит ИИ дважды,
+  // а сбой базы выше не оставит вечное «Переписываю…».
+  if (rewrites().get(id)?.running) return { ok: true };
+  const job: Rewrite = { running: true };
+  rewrites().set(id, job);
+
+  void chatWithVoices(lead.id)
+    .then((heard) =>
+      draftReactivation({
+        lead,
+        messages: heard,
+        silentDays: Math.floor((now.getTime() - Date.parse(last.at)) / DAY_MS),
+        attempt: attemptNumber(records, lead.id, heard),
+        now,
+        previous: record.text,
+      })
+    )
     .then(async (draft) => {
       if (draft.action !== "write") job.note = `ИИ советует не писать: ${draft.reason}`;
       else await replaceDraft(id, { text: draft.text, reason: draft.reason, language: draft.language });
