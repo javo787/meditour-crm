@@ -6,8 +6,9 @@ import type { ChatMessage, Lead, Reactivation, Stage } from "@/lib/types";
 export const DAILY_LIMIT = 15;
 /** Обращений к ИИ в день: пропуски тоже стоят квоты, поэтому предел больше числа черновиков. */
 export const DAILY_AI_CALLS = 40;
-export const BATCH_SIZE = 3;
 export const SEND_GAP_SECONDS = 45;
+/** Пауза между черновиками: ключ ИИ общий с ботом, не выбираем его поминутный лимит разом. */
+export const DRAFT_GAP_MS = 5_000;
 export const MAX_ATTEMPTS = 2;
 export const ATTEMPT_GAP_DAYS = 7;
 export const SILENCE_DAYS = 7;

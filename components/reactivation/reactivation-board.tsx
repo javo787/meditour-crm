@@ -37,7 +37,7 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : "Не�
 
 export function ReactivationBoard({ board }: { board: Board }) {
   const router = useRouter();
-  const [preparing, setPreparing] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [progress, setProgress] = useState("");
   const [cooldown, setCooldown] = useState(0);
 
@@ -47,29 +47,35 @@ export function ReactivationBoard({ board }: { board: Board }) {
     return () => clearTimeout(timer);
   }, [cooldown]);
 
+  const job = board.generation;
+  const preparing = starting || Boolean(job?.running);
+
+  // Подготовка идёт на сервере; экран только подтягивает то, что уже готово.
+  useEffect(() => {
+    if (!job?.running) return;
+    const timer = setInterval(() => router.refresh(), 5000);
+    return () => clearInterval(timer);
+  }, [job?.running, router]);
+
   async function prepare() {
-    setPreparing(true);
-    setProgress("ИИ читает переписки…");
-    let created = 0;
-    let skipped = 0;
+    setStarting(true);
+    setProgress("");
     try {
-      // Порциями по 3: черновики появляются по мере готовности. Предел кругов — страховка от зацикливания.
-      for (let i = 0; i < 20; i++) {
-        const batch = await call({ action: "generate" });
-        created += batch.created;
-        skipped += batch.skipped;
-        setProgress(`Черновиков: ${created}, пропущено: ${skipped}`);
-        router.refresh();
-        if (batch.error) setProgress(batch.error);
-        if (batch.done) break;
-      }
+      await call({ action: "generate" });
+      router.refresh();
     } catch (err) {
       setProgress(errorText(err));
     }
-    setPreparing(false);
+    setStarting(false);
   }
 
   const { drafts, skipped, optedOut, stats, today, window: hours } = board;
+
+  const status =
+    progress ||
+    (preparing
+      ? `ИИ готовит: черновиков ${job?.created ?? 0}, пропущено ${job?.skipped ?? 0}. Страницу можно закрыть`
+      : job?.error || `В очереди: ${board.waiting}. Сегодня отправлено ${today.sent} из ${today.limit}`);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -96,7 +102,7 @@ export function ReactivationBoard({ board }: { board: Board }) {
                 Подготовить черновики
               </Button>
               <span className="text-xs text-muted-foreground" role="status">
-                {progress || `В очереди: ${board.waiting}. Сегодня отправлено ${today.sent} из ${today.limit}`}
+                {status}
               </span>
             </div>
             {!hours.open && (
@@ -109,14 +115,19 @@ export function ReactivationBoard({ board }: { board: Board }) {
 
           {drafts.length === 0 && (
             <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-              {board.waiting > 0 ? "Черновиков нет. Нажмите «Подготовить черновики»." : "Сейчас некому писать."}
+              {preparing
+                ? "ИИ читает переписки. Первый черновик появится здесь."
+                : board.waiting > 0
+                  ? "Черновиков нет. Нажмите «Подготовить черновики»."
+                  : "Сейчас некому писать."}
             </p>
           )}
 
           <ul className="flex flex-col gap-3">
             {drafts.map((draft) => (
               <DraftCard
-                key={draft.id}
+                // Новый текст после «Переписать» — новая карточка, иначе осталась бы старая правка.
+                key={`${draft.id}:${draft.text}`}
                 draft={draft}
                 open={hours.open}
                 cooldown={cooldown}
@@ -175,10 +186,12 @@ function DraftCard({
   const [editing, setEditing] = useState(false);
   const [aiContinues, setAiContinues] = useState(draft.aiContinues);
   const [busy, setBusy] = useState(false);
+  const [rewriting, setRewriting] = useState(false);
   const [error, setError] = useState("");
 
   async function run(body: Record<string, unknown>, then: () => void) {
     setBusy(true);
+    setRewriting(body.action === "rewrite");
     setError("");
     try {
       await call(body);
@@ -188,6 +201,7 @@ function DraftCard({
       onChanged();
     }
     setBusy(false);
+    setRewriting(false);
   }
 
   return (
@@ -237,6 +251,10 @@ function DraftCard({
         </Button>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(!editing)}>
           {editing ? "Готово" : "Исправить"}
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => run({ action: "rewrite", id: draft.id }, onChanged)}>
+          {rewriting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          Переписать
         </Button>
         <Button
           size="sm"

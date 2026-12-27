@@ -38,6 +38,16 @@ export async function markStale(id: string): Promise<void> {
   await (await collection()).updateOne({ _id: new ObjectId(id), status: "draft" }, { $set: { status: "stale" } });
 }
 
+/** Меняет текст черновика, только пока он не отправлен и не списан. */
+export async function replaceDraft(
+  id: string,
+  patch: Pick<Reactivation, "text" | "reason" | "language">
+): Promise<boolean> {
+  if (!ObjectId.isValid(id)) return false;
+  const res = await (await collection()).updateOne({ _id: new ObjectId(id), status: "draft" }, { $set: patch });
+  return res.matchedCount === 1;
+}
+
 /** Атомарно забирает черновик на отправку; false — его уже отправили или отменили. */
 export async function claimDraft(id: string): Promise<boolean> {
   if (!ObjectId.isValid(id)) return false;
