@@ -84,6 +84,11 @@ jest.mock("@/lib/humanize", () => ({
 jest.mock("@/lib/completeness-service", () => ({ startAutoCompletenessCheck: jest.fn() }));
 jest.mock("@/lib/telegram-alerts", () => ({ notifyCoordinator: jest.fn() }));
 
+const mockReactivationReply = jest.fn();
+jest.mock("@/lib/reactivation-service", () => ({
+  handlePatientReply: (...args: unknown[]) => mockReactivationReply(...args),
+}));
+
 function currentLead() {
   return { id: LEAD_ID, name: "Тестовый Пациент", phone: "+10000000001", stage: "first_contact", aiPaused: store.aiPaused };
 }
@@ -136,6 +141,7 @@ beforeEach(() => {
   mockSend.mockClear();
   mockMarkRead.mockClear();
   mockAsk.mockReset();
+  mockReactivationReply.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -291,5 +297,22 @@ describe("вебхук WhatsApp: ответ ИИ на несколько соо�
     // Контекст нового ответа: сообщение пациента и то, что бот уже успел сказать.
     expect(mockAsk.mock.calls[1][0].history.map((m: StoredMessage) => m.text)).toEqual(["Добрый день", "Первый пузырь."]);
     expect(sentTexts()).toEqual(["Первый пузырь.", "Ответ на новое сообщение."]);
+  });
+});
+
+describe("вебхук WhatsApp: ответ на сообщение из «Возврата»", () => {
+  it("отмечает ответ даже при паузе ИИ, а сбой отметки не мешает ответить", async () => {
+    store.aiPaused = true;
+    const { receive } = await load();
+    await receive("W1", "Да, интересно");
+    expect(mockReactivationReply).toHaveBeenCalledWith(expect.objectContaining({ id: LEAD_ID }));
+
+    store.aiPaused = false;
+    mockReactivationReply.mockRejectedValue(new Error("база недоступна"));
+    mockAsk.mockResolvedValueOnce(reply("Здравствуйте!"));
+    await receive("W2", "Вы тут?");
+    await flush(DEBOUNCE_MS);
+    await flush();
+    expect(sentTexts()).toEqual(["Здравствуйте!"]);
   });
 });

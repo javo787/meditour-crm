@@ -55,6 +55,28 @@ export interface Lead {
   // Задача «позвонить» после ответа клиники (см. lib/call-plan.ts). Срок звонка — это сам nextTouch
   // лида, а здесь только зачем звоним и какая это попытка.
   callPlan?: CallPlan;
+  // «Не писать»: лид навсегда исключён из «Возврата» (см. lib/reactivation.ts).
+  reactivationOptOut?: boolean;
+}
+
+export type ReactivationStatus = "draft" | "skipped" | "sending" | "sent" | "stale";
+
+/** Черновик, пропуск или отправка сообщения замолчавшему лиду. */
+export interface Reactivation {
+  id: string;
+  leadId: string;
+  status: ReactivationStatus;
+  createdAt: string;
+  text: string;
+  language?: "tg" | "uz" | "ru";
+  /** Повод сообщения или причина пропуска — для координатора, по-русски. */
+  reason: string;
+  /** Время последнего сообщения в переписке, по которой сделан черновик. */
+  basedOnMessageAt: string;
+  sentAt?: string;
+  repliedAt?: string;
+  stageAtSend?: Stage;
+  aiContinues?: boolean;
 }
 
 // Исходы звонка координатора: от них зависят следующий шаг, этап и дата следующего касания.

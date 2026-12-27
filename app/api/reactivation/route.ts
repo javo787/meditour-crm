@@ -1,0 +1,35 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import { dismissForever, generateBatch, getBoard, restoreLead, sendReactivation } from "@/lib/reactivation-service";
+
+export const dynamic = "force-dynamic";
+
+// Доступ закрыт входом в CRM (см. matcher в middleware.ts): отсюда уходят сообщения пациентам.
+const bodySchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("generate") }),
+  z.object({ action: z.literal("send"), id: z.string().min(1), text: z.string().trim().min(1).max(2000), aiContinues: z.boolean() }),
+  z.object({ action: z.literal("optout"), leadId: z.string().min(1) }),
+  z.object({ action: z.literal("restore"), leadId: z.string().min(1) }),
+]);
+
+export async function GET() {
+  return NextResponse.json(await getBoard());
+}
+
+export async function POST(request: Request) {
+  const parsed = bodySchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "Некорректный запрос" }, { status: 400 });
+  const body = parsed.data;
+
+  if (body.action === "generate") return NextResponse.json(await generateBatch());
+  if (body.action === "send") {
+    const result = await sendReactivation(body.id, { text: body.text, aiContinues: body.aiContinues });
+    return result.ok
+      ? NextResponse.json({ ok: true })
+      : NextResponse.json({ error: result.error }, { status: result.status });
+  }
+  if (body.action === "optout") await dismissForever(body.leadId);
+  else await restoreLead(body.leadId);
+  return NextResponse.json({ ok: true });
+}

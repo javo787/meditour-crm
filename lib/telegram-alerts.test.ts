@@ -142,3 +142,11 @@ describe("notifyCoordinator", () => {
     expect(await notifyCoordinator("handoff", LEAD)).toEqual({ status: "sent" });
   });
 });
+
+describe("reactivation_reply", () => {
+  it("tells that the lead answered", () => {
+    const { text } = buildAlert("reactivation_reply", { id: "1", name: "Али", phone: "992900000000" }, undefined);
+    expect(text).toContain("Лид вернулся");
+    expect(text).toContain("«Возврата»");
+  });
+});

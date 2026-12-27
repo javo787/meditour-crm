@@ -58,6 +58,7 @@ interface LeadDoc {
   lastMessageAt?: string;
   noResponse?: boolean;
   callPlan?: CallPlan;
+  reactivationOptOut?: boolean;
 }
 
 interface MessageDoc {
@@ -158,6 +159,7 @@ function toLead(doc: LeadDoc): Lead {
     lastMessageAt: doc.lastMessageAt,
     noResponse: doc.noResponse,
     callPlan: doc.callPlan,
+    reactivationOptOut: doc.reactivationOptOut,
   };
 }
 
@@ -389,6 +391,7 @@ export async function updateLead(
       | "tags"
       | "noResponse"
       | "callPlan"
+      | "reactivationOptOut"
     >
   >
 ): Promise<Lead | undefined> {
