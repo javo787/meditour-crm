@@ -65,6 +65,7 @@ const SECTIONS: [RegExp, string][] = [
   [/\/leads/, "лиды"],
   [/\/plans/, "планы лечения"],
   [/\/touches/, "касания"],
+  [/\/reactivation/, "возврат лидов"],
   [/\/settings/, "настройки (закрыто)"],
   [/\/team/, "команда"],
   [/^\/dashboard$/, "воронка"],

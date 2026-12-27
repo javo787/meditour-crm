@@ -23,6 +23,7 @@ import { createLogger, newRequestId, Logger } from "@/lib/logger";
 import { contextBeforeBatch, ReplyBatcher, type ReplyBatch } from "@/lib/reply-batcher";
 import { startAutoCompletenessCheck } from "@/lib/completeness-service";
 import { notifyCoordinator } from "@/lib/telegram-alerts";
+import { handlePatientReply } from "@/lib/reactivation-service";
 import { resolveWhatsAppJid } from "@/lib/whatsapp-jid";
 
 export const dynamic = "force-dynamic";
@@ -440,6 +441,17 @@ async function processNewMessage(
     image ? { kind: "image", mimeType: image.mimeType } : audio ? { kind: "audio", mimeType: audio.mimeType } : undefined
   );
   log.info("9. сообщение пациента сохранено в историю", { leadId: lead.id, storedTextLength: storedText.length });
+
+  // Ответ на сообщение из «Возврата» — в статистику и координатору в Telegram. Без await:
+  // это не должно задерживать или ломать ответ пациенту.
+  if (!created) {
+    handlePatientReply(lead).catch((err) => {
+      log.warn("9. не удалось отметить ответ на сообщение из «Возврата»", {
+        leadId: lead.id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
 
   // Раньше на этом фото/голосовое терялось безвозвратно — fetchMediaBase64
   // доставал их из Evolution только для этого одного ответа Gemini.
