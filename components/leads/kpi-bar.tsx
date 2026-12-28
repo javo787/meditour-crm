@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import type { Lead, Stage } from "@/lib/types";
 import { isPast } from "date-fns";
 
+import { isHiddenSection } from "@/lib/hidden-sections";
 import { isActiveLead } from "@/lib/touches";
 
 function StatCard({
@@ -50,18 +51,21 @@ export function KpiBar({ columns }: { columns: Record<Stage, Lead[]> }) {
   const overdue = all.filter(
     (l) => isActiveLead(l) && isPast(new Date(l.nextTouch))
   ).length;
+  const showTouches = !isHiddenSection("/dashboard/touches");
   const conversion = total > 0 ? Math.round((won / total) * 100) : 0;
 
   return (
-    <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+    <div className={cn("mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3", showTouches ? "lg:grid-cols-5" : "lg:grid-cols-4")}>
       <StatCard icon={Users} label="Всего лидов" value={String(total)} />
       <StatCard icon={Activity} label="В работе" value={String(inProgress)} />
-      <StatCard
-        icon={AlertCircle}
-        label="Просрочено касание"
-        value={String(overdue)}
-        tone={overdue > 0 ? "warning" : "default"}
-      />
+      {showTouches && (
+        <StatCard
+          icon={AlertCircle}
+          label="Просрочено касание"
+          value={String(overdue)}
+          tone={overdue > 0 ? "warning" : "default"}
+        />
+      )}
       <StatCard icon={Trophy} label="Выиграно" value={String(won)} tone="good" />
       <StatCard icon={TrendingUp} label="Конверсия" value={`${conversion}%`} />
     </div>

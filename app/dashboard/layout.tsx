@@ -7,6 +7,7 @@ import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
 import { authOptions } from "@/lib/auth";
 import { getDueTouchCount } from "@/lib/db";
+import { isHiddenSection } from "@/lib/hidden-sections";
 import { isSettingsHidden } from "@/lib/restricted";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,8 @@ export default async function DashboardLayout({
   children: React.ReactNode;
 }) {
   // Счётчик «касания на сегодня + просроченные» для меню и значка приложения.
-  const dueCount = await getDueTouchCount();
+  // Без раздела «Касания» счётчик вести некуда: ноль убирает точку в меню и число на значке приложения.
+  const dueCount = isHiddenSection("/dashboard/touches") ? 0 : await getDueTouchCount();
 
   const session = (await getServerSession(authOptions)) as { role?: string } | null;
   const hideSettings = isSettingsHidden(headers(), session?.role);
