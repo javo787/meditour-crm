@@ -14,7 +14,15 @@ import { visibleNavItems } from "@/components/layout/nav-items";
 // замена: кнопка-гамбургер в Topbar + выезжающая панель с теми же
 // NAV_ITEMS. Без этого компонента на телефоне не было бы вообще никакого
 // способа перейти между Воронкой/Лидами/Настройками.
-export function MobileNav({ dueCount = 0, hideSettings = false }: { dueCount?: number; hideSettings?: boolean }) {
+export function MobileNav({
+  dueCount = 0,
+  hideSettings = false,
+  hideSections = false,
+}: {
+  dueCount?: number;
+  hideSettings?: boolean;
+  hideSections?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
 
@@ -76,7 +84,7 @@ export function MobileNav({ dueCount = 0, hideSettings = false }: { dueCount?: n
               </button>
             </div>
             <div className="flex flex-1 flex-col gap-1 p-3">
-              {visibleNavItems(hideSettings).map((item) => {
+              {visibleNavItems(hideSettings, hideSections).map((item) => {
                 const active = item.exact ? pathname === item.href : pathname.startsWith(item.href);
                 const Icon = item.icon;
                 return (

@@ -1,6 +1,6 @@
 import { BellRing, FileText, KanbanSquare, RotateCcw, Settings, Table2, type LucideIcon } from "lucide-react";
 
-import { isHiddenSection } from "@/lib/hidden-sections";
+import { isSectionPath } from "@/lib/hidden-sections";
 
 export interface NavItem {
   href: string;
@@ -20,8 +20,8 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard/settings", label: "Настройки", icon: Settings, exact: false },
 ];
 
-export function visibleNavItems(hideSettings: boolean): NavItem[] {
+export function visibleNavItems(hideSettings: boolean, hideSections = false): NavItem[] {
   return NAV_ITEMS.filter(
-    (item) => !isHiddenSection(item.href) && !(hideSettings && item.href === "/dashboard/settings"),
+    (item) => !(hideSections && isSectionPath(item.href)) && !(hideSettings && item.href === "/dashboard/settings"),
   );
 }

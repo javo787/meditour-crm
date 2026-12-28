@@ -1,4 +1,7 @@
+import { headers } from "next/headers";
+
 import { getLeadsByStage } from "@/lib/db";
+import { areSectionsHidden } from "@/lib/hidden-sections";
 import { KanbanBoard } from "@/components/leads/kanban-board";
 import { KpiBar } from "@/components/leads/kpi-bar";
 
@@ -15,7 +18,7 @@ export default async function DashboardPage() {
           Перетащите карточку пациента между этапами — статус обновится сразу
         </p>
       </div>
-      <KpiBar columns={columns} />
+      <KpiBar columns={columns} showTouches={!areSectionsHidden(headers())} />
       <KanbanBoard initialColumns={columns} />
     </div>
   );

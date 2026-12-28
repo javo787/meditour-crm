@@ -28,27 +28,35 @@ describe("middleware matcher", () => {
   });
 });
 
-describe("sections removed from the CRM", () => {
-  const open = (path: string) => {
-    const req = Object.assign(new NextRequest(`https://meditur.example${path}`), { nextauth: { token: {} } });
+describe("Касания and Возврат are hidden on meditur.run.place only", () => {
+  const open = (path: string, headers: Record<string, string>) => {
+    const req = Object.assign(new NextRequest(`https://${headers.host}${path}`, { headers }), {
+      nextauth: { token: {} },
+    });
     const run = middleware as unknown as (r: typeof req, e: NextFetchEvent) => Response | undefined;
     return run(req, { waitUntil: jest.fn() } as unknown as NextFetchEvent);
   };
 
-  it.each(["/dashboard/touches", "/dashboard/reactivation", "/dashboard/reactivation/x?a=1"])(
-    "sends a direct visit to %s back to the funnel",
-    (path) => {
-      const res = open(path);
+  const HIDDEN: Record<string, string>[] = [
+    { host: "meditur.run.place" },
+    { host: "www.meditur.run.place" },
+    { host: "localhost:3000", "x-forwarded-host": "meditur.run.place" },
+  ];
+
+  it.each(HIDDEN)("redirects the pages and closes the API (%o)", (headers) => {
+    for (const path of ["/dashboard/touches", "/dashboard/reactivation"]) {
+      const res = open(path, headers);
       expect(res?.status).toBe(307);
-      expect(res?.headers.get("location")).toBe("https://meditur.example/dashboard");
+      expect(res?.headers.get("location")).toMatch(/\/dashboard$/);
+    }
+    expect(open("/api/reactivation", headers)?.status).toBe(404);
+    expect(open("/dashboard/leads", headers)).toBeUndefined();
+  });
+
+  it.each(["/dashboard/touches", "/dashboard/reactivation", "/api/reactivation"])(
+    "leaves %s open on meditur.onrender.com",
+    (path) => {
+      expect(open(path, { host: "meditur.onrender.com" })).toBeUndefined();
     },
   );
-
-  it("closes the Возврат API, so nothing can be generated or sent through it", () => {
-    expect(open("/api/reactivation")?.status).toBe(404);
-  });
-
-  it.each(["/dashboard", "/dashboard/leads", "/api/leads"])("leaves %s alone", (path) => {
-    expect(open(path)).toBeUndefined();
-  });
 });

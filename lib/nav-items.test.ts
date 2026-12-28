@@ -22,11 +22,17 @@ describe("«Возврат» in the menu", () => {
   });
 });
 
-describe("sections removed from the CRM", () => {
-  it.each([false, true])("keeps Касания and Возврат out of the menu (hideSettings=%s)", (hideSettings) => {
-    const hrefs = visibleNavItems(hideSettings).map((i) => i.href);
-    expect(hrefs).not.toContain("/dashboard/touches");
-    expect(hrefs).not.toContain("/dashboard/reactivation");
-    expect(hrefs).toEqual(expect.arrayContaining(["/dashboard", "/dashboard/leads", "/dashboard/plans"]));
+describe("Касания and Возврат in the menu by address", () => {
+  const hrefs = (hideSettings: boolean, hideSections?: boolean) =>
+    visibleNavItems(hideSettings, hideSections).map((i) => i.href);
+
+  it("shows them where the address does not hide them", () => {
+    expect(hrefs(false)).toEqual(expect.arrayContaining(["/dashboard/touches", "/dashboard/reactivation"]));
+  });
+
+  it.each([false, true])("removes them where it does (hideSettings=%s)", (hideSettings) => {
+    expect(hrefs(hideSettings, true)).not.toContain("/dashboard/touches");
+    expect(hrefs(hideSettings, true)).not.toContain("/dashboard/reactivation");
+    expect(hrefs(hideSettings, true)).toEqual(expect.arrayContaining(["/dashboard", "/dashboard/leads"]));
   });
 });

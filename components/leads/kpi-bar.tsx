@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import type { Lead, Stage } from "@/lib/types";
 import { isPast } from "date-fns";
 
-import { isHiddenSection } from "@/lib/hidden-sections";
 import { isActiveLead } from "@/lib/touches";
 
 function StatCard({
@@ -42,7 +41,7 @@ function StatCard({
 // Тот же набор метрик, что координатор раньше считал вручную на листе
 // «Дашборд» (Meditur-Учёт_лидов.xlsx) — здесь он всегда актуален и без
 // ручного подсчёта, плюс просроченные касания, которых в таблице не было.
-export function KpiBar({ columns }: { columns: Record<Stage, Lead[]> }) {
+export function KpiBar({ columns, showTouches = true }: { columns: Record<Stage, Lead[]>; showTouches?: boolean }) {
   const all = Object.values(columns).flat();
   const total = all.length;
   const won = columns.won.length;
@@ -51,7 +50,6 @@ export function KpiBar({ columns }: { columns: Record<Stage, Lead[]> }) {
   const overdue = all.filter(
     (l) => isActiveLead(l) && isPast(new Date(l.nextTouch))
   ).length;
-  const showTouches = !isHiddenSection("/dashboard/touches");
   const conversion = total > 0 ? Math.round((won / total) * 100) : 0;
 
   return (
