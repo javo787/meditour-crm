@@ -1,11 +1,21 @@
 import { NextResponse } from "next/server";
 import { withAuth } from "next-auth/middleware";
 
+import { isHiddenSection } from "@/lib/hidden-sections";
 import { isSettingsHidden } from "@/lib/restricted";
 
 export default withAuth(
   function middleware(req, event) {
     const { pathname } = req.nextUrl;
+    const toFunnel = () => {
+      const url = req.nextUrl.clone();
+      url.pathname = "/dashboard";
+      url.search = "";
+      return NextResponse.redirect(url);
+    };
+    if (isHiddenSection(pathname)) {
+      return pathname.startsWith("/api/") ? NextResponse.json({ error: "Раздел отключён" }, { status: 404 }) : toFunnel();
+    }
     // Изменения партнёра пишем в журнал действий. Базы здесь нет, поэтому зовём свой же маршрут.
     if (
       req.nextauth.token?.role === "partner" &&
@@ -29,10 +39,7 @@ export default withAuth(
     const isSettings = pathname.startsWith("/dashboard/settings") || pathname.startsWith("/api/settings");
     if (!isSettings || !isSettingsHidden(req.headers, req.nextauth.token?.role)) return;
     if (pathname.startsWith("/api/")) return NextResponse.json({ error: "Нет доступа" }, { status: 403 });
-    const url = req.nextUrl.clone();
-    url.pathname = "/dashboard";
-    url.search = "";
-    return NextResponse.redirect(url);
+    return toFunnel();
   },
   { pages: { signIn: "/login" } },
 );
