@@ -1,10 +1,10 @@
 import { addMessage, getLead, updateLead, updateTeamSettings } from "@/lib/db";
-import { sendDay0 } from "@/lib/follow-up";
+import { sendWhatsAppText } from "@/lib/evolution";
 
 import { PATCH } from "../route";
 
 jest.mock("@/lib/db", () => ({ addMessage: jest.fn(), getLead: jest.fn(), updateLead: jest.fn(), updateTeamSettings: jest.fn() }));
-jest.mock("@/lib/follow-up", () => ({ sendDay0: jest.fn() }));
+jest.mock("@/lib/evolution", () => ({ sendWhatsAppText: jest.fn() }));
 
 const ctx = { params: { id: "lead1" } };
 const patch = (body: unknown) => PATCH(new Request("http://localhost", { method: "PATCH", body: JSON.stringify(body) }), ctx);
@@ -32,7 +32,9 @@ describe("PATCH /api/leads/[id] — «Смета отправлена»", () => 
     const due = Date.parse(u.nextTouch);
     expect(due).toBeGreaterThan(Date.now());
     expect(due).toBeLessThanOrEqual(Date.now() + 2 * 86_400_000);
-    expect(sendDay0).toHaveBeenCalledTimes(1);
+    // Пациенту само собой ничего не уходит: раньше здесь слалась русская фраза «Отправил(а) документы…».
+    expect(sendWhatsAppText).not.toHaveBeenCalled();
+    expect(addMessage).not.toHaveBeenCalled();
   });
 
   it("явная дата касания в том же запросе не перебивается", async () => {
@@ -48,7 +50,7 @@ describe("PATCH /api/leads/[id] — «Смета отправлена»", () => 
     await patch({ stage: "estimate_sent", notes: "заметка" });
     expect(update().callPlan).toBeUndefined();
     expect(update().nextTouch).toBeUndefined();
-    expect(sendDay0).not.toHaveBeenCalled();
+    expect(sendWhatsAppText).not.toHaveBeenCalled();
   });
 
   it("другие этапы задачу звонка не создают", async () => {

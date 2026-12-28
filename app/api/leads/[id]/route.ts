@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { planAfterEstimate } from "@/lib/call-plan";
 import { addMessage, getLead, updateLead, updateTeamSettings } from "@/lib/db";
-import { sendDay0 } from "@/lib/follow-up";
 import { isUnassigned } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
@@ -103,10 +102,6 @@ export async function PATCH(
         ? "— ИИ поставлен на паузу координатором —"
         : "— ИИ снова ведёт диалог —"
     );
-  }
-
-  if (enteringEstimateSent) {
-    await sendDay0(lead);
   }
 
   return NextResponse.json({ lead });
