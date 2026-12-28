@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { withAuth } from "next-auth/middleware";
 
-import { isHiddenSection } from "@/lib/hidden-sections";
+import { areSectionsHidden, isSectionPath } from "@/lib/hidden-sections";
 import { isSettingsHidden } from "@/lib/restricted";
 
 export default withAuth(
@@ -13,7 +13,7 @@ export default withAuth(
       url.search = "";
       return NextResponse.redirect(url);
     };
-    if (isHiddenSection(pathname)) {
+    if (isSectionPath(pathname) && areSectionsHidden(req.headers)) {
       return pathname.startsWith("/api/") ? NextResponse.json({ error: "Раздел отключён" }, { status: 404 }) : toFunnel();
     }
     // Изменения партнёра пишем в журнал действий. Базы здесь нет, поэтому зовём свой же маршрут.
