@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { dismissForever, generateBatch, getBoard, restoreLead, sendReactivation } from "@/lib/reactivation-service";
+import {
+  dismissForever,
+  getBoard,
+  restoreLead,
+  startRewrite,
+  sendReactivation,
+  startGeneration,
+} from "@/lib/reactivation-service";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +16,7 @@ export const dynamic = "force-dynamic";
 const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("generate") }),
   z.object({ action: z.literal("send"), id: z.string().min(1), text: z.string().trim().min(1).max(2000), aiContinues: z.boolean() }),
+  z.object({ action: z.literal("rewrite"), id: z.string().min(1) }),
   z.object({ action: z.literal("optout"), leadId: z.string().min(1) }),
   z.object({ action: z.literal("restore"), leadId: z.string().min(1) }),
 ]);
@@ -22,9 +30,12 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "Некорректный запрос" }, { status: 400 });
   const body = parsed.data;
 
-  if (body.action === "generate") return NextResponse.json(await generateBatch());
-  if (body.action === "send") {
-    const result = await sendReactivation(body.id, { text: body.text, aiContinues: body.aiContinues });
+  if (body.action === "generate") return NextResponse.json(startGeneration());
+  if (body.action === "send" || body.action === "rewrite") {
+    const result =
+      body.action === "send"
+        ? await sendReactivation(body.id, { text: body.text, aiContinues: body.aiContinues })
+        : await startRewrite(body.id);
     return result.ok
       ? NextResponse.json({ ok: true })
       : NextResponse.json({ error: result.error }, { status: result.status });

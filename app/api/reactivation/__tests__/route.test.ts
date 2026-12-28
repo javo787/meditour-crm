@@ -1,9 +1,17 @@
-import { dismissForever, generateBatch, getBoard, restoreLead, sendReactivation } from "@/lib/reactivation-service";
+import {
+  dismissForever,
+  getBoard,
+  restoreLead,
+  startRewrite,
+  sendReactivation,
+  startGeneration,
+} from "@/lib/reactivation-service";
 import { GET, POST } from "../route";
 
 jest.mock("@/lib/reactivation-service", () => ({
   getBoard: jest.fn(async () => ({ drafts: [] })),
-  generateBatch: jest.fn(async () => ({ created: 1, skipped: 0, done: true })),
+  startGeneration: jest.fn(() => ({ running: true, created: 0, skipped: 0 })),
+  startRewrite: jest.fn(async () => ({ ok: true })),
   sendReactivation: jest.fn(async () => ({ ok: false, status: 429, error: "Подождите 10 с" })),
   dismissForever: jest.fn(),
   restoreLead: jest.fn(),
@@ -15,11 +23,11 @@ const post = (body: unknown) =>
 beforeEach(() => jest.clearAllMocks());
 
 describe("/api/reactivation", () => {
-  it("returns the board and a generated batch", async () => {
+  it("returns the board and starts generation without waiting", async () => {
     expect(await (await GET()).json()).toEqual({ drafts: [] });
-    expect(await (await post({ action: "generate" })).json()).toEqual({ created: 1, skipped: 0, done: true });
+    expect(await (await post({ action: "generate" })).json()).toEqual({ running: true, created: 0, skipped: 0 });
     expect(getBoard).toHaveBeenCalled();
-    expect(generateBatch).toHaveBeenCalled();
+    expect(startGeneration).toHaveBeenCalled();
   });
 
   it("passes the refusal of a send to the screen", async () => {
@@ -27,6 +35,11 @@ describe("/api/reactivation", () => {
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: "Подождите 10 с" });
     expect(sendReactivation).toHaveBeenCalledWith("r1", { text: "Салом", aiContinues: true });
+  });
+
+  it("rewrites a draft", async () => {
+    expect((await post({ action: "rewrite", id: "r1" })).status).toBe(200);
+    expect(startRewrite).toHaveBeenCalledWith("r1");
   });
 
   it("opts a lead out and back", async () => {

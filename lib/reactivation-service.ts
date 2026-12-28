@@ -8,9 +8,9 @@ import { withKeyLock } from "@/lib/keyed-lock";
 import { createLogger } from "@/lib/logger";
 import {
   assessLead,
-  BATCH_SIZE,
   DAILY_AI_CALLS,
   DAILY_LIMIT,
+  DRAFT_GAP_MS,
   reactivationStats,
   realMessages,
   SEND_GAP_SECONDS,
@@ -24,8 +24,10 @@ import {
   markReplied,
   markStale,
   patchReactivation,
+  replaceDraft,
 } from "@/lib/reactivation-store";
 import { notifyCoordinator, type AlertLead } from "@/lib/telegram-alerts";
+import { ensureTranscriptsForLead } from "@/lib/transcription";
 import { messageTextForModel } from "@/lib/transcripts";
 import type { ChatMessage, Lead, Reactivation, Stage } from "@/lib/types";
 
@@ -76,32 +78,74 @@ async function findCandidates(leads: Lead[], records: Reactivation[], now: Date)
   return candidates.sort((a, b) => b.warmth - a.warmth);
 }
 
-export interface BatchResult {
+export interface Generation {
+  running: boolean;
   created: number;
   skipped: number;
-  /** Больше вызывать не нужно: кандидаты или дневной лимит кончились, либо ИИ не отвечает. */
-  done: boolean;
   error?: string;
+  /** День запуска по Душанбе: вчерашний итог на экране не показываем. */
+  day: string;
 }
 
-/** Готовит черновики небольшой порцией, чтобы запрос не висел минутами и был виден ход работы. */
-export async function generateBatch(now: Date = new Date()): Promise<BatchResult> {
+const AI_DOWN = "ИИ сейчас не отвечает (возможно, кончился лимит). Попробуйте позже";
+
+// Один процесс сервера, но страницы и маршруты Next могут получить разные копии модуля.
+const store = globalThis as typeof globalThis & {
+  reactivationGeneration?: Generation;
+  reactivationRewrites?: Map<string, Rewrite>;
+};
+
+/** Идущее «Переписать» или то, почему текст не изменился. */
+interface Rewrite {
+  running: boolean;
+  note?: string;
+}
+
+const rewrites = () => (store.reactivationRewrites ??= new Map<string, Rewrite>());
+
+const newGeneration = (now: Date): Generation => ({
+  running: true,
+  created: 0,
+  skipped: 0,
+  day: localDay(now.toISOString()),
+});
+
+const patientMessages = (chat: ChatMessage[]) => chat.filter((m) => m.from === "patient");
+
+/** Переписка с расшифрованными голосовыми: без этого ИИ не знает, что человек сказал. */
+async function chatWithVoices(leadId: string): Promise<ChatMessage[]> {
+  await ensureTranscriptsForLead(leadId, { limit: 10, concurrency: 1 });
+  return realMessages(await getMessages(leadId));
+}
+
+/** Какая это по счёту попытка достучаться после последнего сообщения пациента. */
+function attemptNumber(records: Reactivation[], leadId: string, chat: ChatMessage[]): number {
+  const lastPatientAt = patientMessages(chat).at(-1)!.at;
+  return records.filter((r) => r.leadId === leadId && r.sentAt && r.sentAt > lastPatientAt).length + 1;
+}
+
+/** Готовит черновики всем, кому пора, пока не кончится дневной лимит. Счётчики в job растут по ходу. */
+export async function generateDrafts(now: Date = new Date(), job: Generation = newGeneration(now)): Promise<Generation> {
   return withKeyLock("reactivation-generate", async () => {
     const records = await listReactivations();
     const used = usage(records, now);
-    const room = Math.min(BATCH_SIZE, DAILY_LIMIT - used.drafts, DAILY_AI_CALLS - used.calls);
-    if (room <= 0) {
-      return { created: 0, skipped: 0, done: true, error: "На сегодня лимит черновиков исчерпан, продолжим завтра" };
+    let drafts = DAILY_LIMIT - used.drafts;
+    let calls = DAILY_AI_CALLS - used.calls;
+    if (drafts <= 0 || calls <= 0) {
+      job.error = "На сегодня лимит черновиков исчерпан, продолжим завтра";
+      return job;
     }
 
-    const candidates = await findCandidates(await getLeads(), records, now);
-    const result: BatchResult = { created: 0, skipped: 0, done: false };
-
-    for (const { lead, chat, silentDays } of candidates.slice(0, room)) {
-      const lastPatientAt = [...chat].reverse().find((m) => m.from === "patient")!.at;
-      const attempt = records.filter((r) => r.leadId === lead.id && r.sentAt && r.sentAt > lastPatientAt).length + 1;
+    for (const { lead, chat, silentDays } of await findCandidates(await getLeads(), records, now)) {
+      if (drafts <= 0 || calls <= 0) break;
+      if (job.created + job.skipped > 0) await new Promise((resolve) => setTimeout(resolve, DRAFT_GAP_MS));
       try {
-        const draft = await draftReactivation({ lead, messages: chat, silentDays, attempt, now });
+        const heard = await chatWithVoices(lead.id);
+        // Пока расшифровывали, пациент мог написать: тогда возвращать его уже не нужно.
+        if (heard.at(-1)?.at !== chat[chat.length - 1].at) continue;
+        const attempt = attemptNumber(records, lead.id, heard);
+        const draft = await draftReactivation({ lead, messages: heard, silentDays, attempt, now });
+        calls--;
         await insertReactivation({
           leadId: lead.id,
           status: draft.action === "write" ? "draft" : "skipped",
@@ -111,18 +155,37 @@ export async function generateBatch(now: Date = new Date()): Promise<BatchResult
           reason: draft.reason,
           basedOnMessageAt: chat[chat.length - 1].at,
         });
-        if (draft.action === "write") result.created++;
-        else result.skipped++;
+        if (draft.action === "write") {
+          drafts--;
+          job.created++;
+        } else {
+          job.skipped++;
+        }
       } catch (err) {
         log.error("черновик не подготовлен", { leadId: lead.id, message: err instanceof Error ? err.message : String(err) });
-        result.error = "ИИ сейчас не отвечает (возможно, кончился лимит). Попробуйте позже";
+        job.error = AI_DOWN;
         break;
       }
     }
-
-    result.done = Boolean(result.error) || candidates.length <= room;
-    return result;
+    return job;
   });
+}
+
+/** Запускает подготовку в фоне и сразу отвечает: запрос из браузера не должен ждать минутами. */
+export function startGeneration(now: Date = new Date()): Generation {
+  const current = store.reactivationGeneration;
+  if (current?.running) return { ...current };
+  const job = newGeneration(now);
+  store.reactivationGeneration = job;
+  void generateDrafts(now, job)
+    .catch((err) => {
+      log.error("подготовка черновиков прервалась", { message: err instanceof Error ? err.message : String(err) });
+      job.error = "Не получилось подготовить черновики. Попробуйте ещё раз";
+    })
+    .finally(() => {
+      job.running = false;
+    });
+  return { ...job };
 }
 
 export type SendResult = { ok: true } | { ok: false; status: number; error: string };
@@ -194,6 +257,51 @@ export async function sendReactivation(
   });
 }
 
+/** «Переписать»: новый вариант того же черновика. Отвечает сразу, ИИ работает в фоне. */
+export async function startRewrite(id: string, now: Date = new Date()): Promise<SendResult> {
+  const records = await listReactivations();
+  const record = records.find((r) => r.id === id);
+  if (!record || record.status !== "draft") return refuse(409, "Это сообщение уже отправлено или устарело");
+  const lead = await getLead(record.leadId);
+  if (!lead || !isOpen(lead)) return refuse(409, "Лид закрыт или отмечен «не писать»");
+  const chat = realMessages(await getMessages(lead.id));
+  const last = chat[chat.length - 1];
+  if (!last || last.at !== record.basedOnMessageAt) {
+    await markStale(id);
+    return refuse(409, "В переписке появилось новое сообщение, черновик устарел");
+  }
+
+  // Отмечаем после проверок и без await до запуска: двойное нажатие не запустит ИИ дважды,
+  // а сбой базы выше не оставит вечное «Переписываю…».
+  if (rewrites().get(id)?.running) return { ok: true };
+  const job: Rewrite = { running: true };
+  rewrites().set(id, job);
+
+  void chatWithVoices(lead.id)
+    .then((heard) =>
+      draftReactivation({
+        lead,
+        messages: heard,
+        silentDays: Math.floor((now.getTime() - Date.parse(last.at)) / DAY_MS),
+        attempt: attemptNumber(records, lead.id, heard),
+        now,
+        previous: record.text,
+      })
+    )
+    .then(async (draft) => {
+      if (draft.action !== "write") job.note = `ИИ советует не писать: ${draft.reason}`;
+      else await replaceDraft(id, { text: draft.text, reason: draft.reason, language: draft.language });
+    })
+    .catch((err) => {
+      log.error("не удалось переписать", { leadId: lead.id, message: err instanceof Error ? err.message : String(err) });
+      job.note = AI_DOWN;
+    })
+    .finally(() => {
+      job.running = false;
+    });
+  return { ok: true };
+}
+
 /** «Не писать»: лид больше не попадает в «Возврат». */
 export async function dismissForever(leadId: string): Promise<void> {
   await updateLead(leadId, { reactivationOptOut: true });
@@ -220,6 +328,10 @@ export interface BoardDraft {
   text: string;
   reason: string;
   aiContinues: boolean;
+  /** ИИ сейчас переписывает этот черновик. */
+  rewriting: boolean;
+  /** Почему «Переписать» не изменило текст. */
+  note?: string;
   recent: Array<{ from: ChatMessage["from"]; text: string; at: string }>;
 }
 
@@ -229,8 +341,10 @@ export interface Board {
   optedOut: Array<{ leadId: string; name: string }>;
   stats: { sent: number; replied: number; advanced: number };
   today: { drafts: number; sent: number; limit: number };
-  /** Скольким ещё можно подготовить черновик. */
+  /** Скольким ещё можно подготовить черновик (во время подготовки не считаем). */
   waiting: number;
+  /** Сегодняшняя подготовка черновиков: идёт или чем кончилась. */
+  generation: Generation | null;
   window: { open: boolean; startHour: number; endHour: number };
 }
 
@@ -258,6 +372,8 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
       text: record.text,
       reason: record.reason,
       aiContinues: !lead.aiPaused,
+      rewriting: Boolean(rewrites().get(record.id)?.running),
+      note: rewrites().get(record.id)?.note,
       recent: chat.slice(-3).map((m) => ({ from: m.from, text: messageTextForModel(m), at: m.at })),
     });
   }
@@ -271,6 +387,8 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
     });
   const window = getCallWindowConfig();
   const used = usage(records, now);
+  const job = store.reactivationGeneration;
+  const generation = job && job.day === today ? { ...job } : null;
 
   return {
     drafts,
@@ -278,7 +396,9 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
     optedOut: leads.filter((l) => l.reactivationOptOut).map((l) => ({ leadId: l.id, name: l.name })),
     stats: reactivationStats(records, byId),
     today: { drafts: used.drafts, sent: used.sent, limit: DAILY_LIMIT },
-    waiting: (await findCandidates(leads, records, now)).length,
+    // Пока идёт подготовка, экран обновляется каждые несколько секунд: переписки всех лидов зря не читаем.
+    waiting: generation?.running ? 0 : (await findCandidates(leads, records, now)).length,
+    generation,
     window: { open: isInCallWindow(now, window), startHour: window.startHour, endHour: window.endHour },
   };
 }

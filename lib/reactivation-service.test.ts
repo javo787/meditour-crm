@@ -3,12 +3,15 @@ import { sendWhatsAppText } from "@/lib/evolution";
 import { draftReactivation } from "@/lib/reactivation-draft";
 import {
   dismissForever,
-  generateBatch,
+  generateDrafts,
   getBoard,
   handlePatientReply,
+  startRewrite,
   sendReactivation,
+  startGeneration,
 } from "@/lib/reactivation-service";
 import { notifyCoordinator } from "@/lib/telegram-alerts";
+import { ensureTranscriptsForLead } from "@/lib/transcription";
 import type { ChatMessage, Lead, Reactivation } from "@/lib/types";
 
 // 14:00 в Душанбе — внутри окна отправки.
@@ -54,6 +57,11 @@ jest.mock("@/lib/reactivation-store", () => ({
     const record = state.records.find((r) => r.id === id && r.status === "draft");
     if (record) record.status = "stale";
   }),
+  replaceDraft: jest.fn(async (id: string, patch: Partial<Reactivation>) => {
+    const record = state.records.find((r) => r.id === id && r.status === "draft");
+    if (record) Object.assign(record, patch);
+    return Boolean(record);
+  }),
   claimDraft: jest.fn(async (id: string) => {
     const record = state.records.find((r) => r.id === id && r.status === "draft");
     if (!record) return false;
@@ -70,11 +78,18 @@ jest.mock("@/lib/reactivation-store", () => ({
   }),
 }));
 
+jest.mock("@/lib/reactivation", () => ({ ...jest.requireActual("@/lib/reactivation"), DRAFT_GAP_MS: 7 }));
 jest.mock("@/lib/evolution", () => ({ sendWhatsAppText: jest.fn() }));
+jest.mock("@/lib/transcription", () => ({ ensureTranscriptsForLead: jest.fn() }));
 jest.mock("@/lib/reactivation-draft", () => ({ draftReactivation: jest.fn() }));
 jest.mock("@/lib/telegram-alerts", () => ({ notifyCoordinator: jest.fn() }));
 
 const send = sendWhatsAppText as jest.Mock;
+const transcribe = ensureTranscriptsForLead as jest.Mock;
+/** Расшифровка меняет сообщение в базе: ранее прочитанный объект остаётся без текста. */
+const hearVoices = async () => {
+  state.messages[0] = { ...state.messages[0], transcript: { text: "боли в спине" } as never };
+};
 const draft = draftReactivation as jest.Mock;
 
 function addLead(id: string, patch: Partial<Lead> = {}) {
@@ -115,54 +130,171 @@ beforeEach(() => {
   state.messages = [];
   state.records = [];
   jest.clearAllMocks();
+  delete (globalThis as { reactivationGeneration?: unknown }).reactivationGeneration;
+  delete (globalThis as { reactivationRewrites?: unknown }).reactivationRewrites;
   send.mockResolvedValue(undefined);
   draft.mockResolvedValue({ action: "write", text: "Салом", language: "tg", reason: "повод" });
 });
 
-describe("generateBatch", () => {
-  it("drafts three leads at a time and records skips", async () => {
+describe("generateDrafts", () => {
+  it("prepares every waiting lead in one run and records skips", async () => {
     ["a", "b", "c", "d"].forEach((id) => addLead(id));
     draft.mockResolvedValueOnce({ action: "skip", reason: "отказ" });
 
-    await expect(generateBatch(NOW)).resolves.toEqual({ created: 2, skipped: 1, done: false });
-    expect(state.records.map((r) => r.status)).toEqual(["skipped", "draft", "draft"]);
-    await expect(generateBatch(NOW)).resolves.toEqual({ created: 1, skipped: 0, done: true });
+    await expect(generateDrafts(NOW)).resolves.toMatchObject({ created: 3, skipped: 1 });
+    expect(state.records.map((r) => r.status)).toEqual(["skipped", "draft", "draft", "draft"]);
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("pauses between drafts so the bot keeps its share of the AI", async () => {
+    ["a", "b", "c"].forEach((id) => addLead(id));
+    const timer = jest.spyOn(global, "setTimeout");
+    await generateDrafts(NOW);
+    expect(timer.mock.calls.filter(([, ms]) => ms === 7)).toHaveLength(2);
+    timer.mockRestore();
+  });
+
   it("stops at 15 drafts a day", async () => {
-    Array.from({ length: 16 }, (_, i) => `l${i}`).forEach((id) => addLead(id));
-    for (let i = 0; i < 6; i++) await generateBatch(NOW);
+    Array.from({ length: 18 }, (_, i) => `l${i}`).forEach((id) => addLead(id));
+    await generateDrafts(NOW);
+    await generateDrafts(NOW);
     expect(state.records).toHaveLength(15);
   });
 
   it("stops at 40 AI calls a day", async () => {
     Array.from({ length: 45 }, (_, i) => `l${i}`).forEach((id) => addLead(id));
     draft.mockResolvedValue({ action: "skip", reason: "нечего" });
-    for (let i = 0; i < 16; i++) await generateBatch(NOW);
+    await generateDrafts(NOW);
     expect(draft).toHaveBeenCalledTimes(40);
   });
 
-  it("keeps what was made when the AI fails mid-batch", async () => {
+  it("keeps what was made when the AI fails midway", async () => {
     ["a", "b", "c"].forEach((id) => addLead(id));
     draft
       .mockResolvedValueOnce({ action: "write", text: "Салом", language: "tg", reason: "x" })
       .mockRejectedValueOnce(new Error("429 quota"));
 
-    const result = await generateBatch(NOW);
-    expect(result).toMatchObject({ created: 1, skipped: 0, done: true });
+    const result = await generateDrafts(NOW);
+    expect(result).toMatchObject({ created: 1, skipped: 0 });
     expect(result.error).toMatch(/ИИ/);
     expect(state.records).toHaveLength(1);
   });
-});
 
-describe("daily limit", () => {
   it("says why nothing more is prepared", async () => {
     for (let i = 0; i < 15; i++) addDraft(`s${i}`, { status: "sent", sentAt: at(3600 + i) });
     addLead("a");
-    const result = await generateBatch(NOW);
-    expect(result).toMatchObject({ created: 0, done: true });
+    const result = await generateDrafts(NOW);
+    expect(result.created).toBe(0);
     expect(result.error).toMatch(/лимит/);
+  });
+});
+
+describe("voice messages", () => {
+  it("are transcribed before writing, and the draft sees the text", async () => {
+    addLead("a");
+    transcribe.mockImplementationOnce(hearVoices);
+    await generateDrafts(NOW);
+    expect(transcribe).toHaveBeenCalledWith("a", { limit: 10, concurrency: 1 });
+    expect(draft.mock.calls[0][0].messages[0].transcript).toMatchObject({ text: "боли в спине" });
+  });
+
+  it("leave a lead alone who wrote while they were being transcribed", async () => {
+    addLead("a");
+    transcribe.mockImplementationOnce(async () => {
+      state.messages.push({ id: "new", leadId: "a", from: "patient", text: "я тут", at: NOW.toISOString() });
+    });
+    await expect(generateDrafts(NOW)).resolves.toMatchObject({ created: 0, skipped: 0 });
+    expect(draft).not.toHaveBeenCalled();
+    expect(state.records).toEqual([]);
+  });
+
+  it("are transcribed before rewriting too", async () => {
+    addLead("a");
+    addDraft("a");
+    transcribe.mockImplementationOnce(hearVoices);
+    await startRewrite("d-a", NOW);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(draft.mock.calls[0][0].messages[0].transcript).toMatchObject({ text: "боли в спине" });
+  });
+});
+
+describe("startGeneration", () => {
+  it("answers at once, works on in the background and does not start twice", async () => {
+    addLead("a");
+    let finish!: () => void;
+    draft.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ action: "write", text: "Салом", language: "tg", reason: "x" });
+        })
+    );
+
+    expect(startGeneration(NOW)).toMatchObject({ running: true, created: 0 });
+    expect(startGeneration(NOW)).toMatchObject({ running: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect((await getBoard(NOW)).generation).toMatchObject({ running: true });
+
+    finish();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(draft).toHaveBeenCalledTimes(1);
+    expect((await getBoard(NOW)).generation).toMatchObject({ running: false, created: 1 });
+    // Вчерашний прогон сегодня уже не показываем.
+    expect((await getBoard(new Date(NOW.getTime() + 86_400_000))).generation).toBeNull();
+  });
+});
+
+describe("startRewrite", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const card = async () => (await getBoard(NOW)).drafts[0];
+
+  beforeEach(() => {
+    addLead("a");
+    addDraft("a");
+  });
+
+  it("answers at once and replaces the text in the background", async () => {
+    let finish!: () => void;
+    draft.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ action: "write", text: "Нав", language: "tg", reason: "другой повод" });
+        })
+    );
+
+    await expect(startRewrite("d-a", NOW)).resolves.toEqual({ ok: true });
+    await expect(startRewrite("d-a", NOW)).resolves.toEqual({ ok: true });
+    expect(await card()).toMatchObject({ rewriting: true, text: "Салом, МРТ доред?" });
+
+    finish();
+    await settle();
+    expect(draft).toHaveBeenCalledTimes(1);
+    expect(draft.mock.calls[0][0]).toMatchObject({ previous: "Салом, МРТ доред?" });
+    expect(await card()).toMatchObject({ rewriting: false, text: "Нав", reason: "другой повод" });
+  });
+
+  it("keeps the old draft and says why when the AI would not write or does not answer", async () => {
+    draft.mockResolvedValueOnce({ action: "skip", reason: "отказался" });
+    await startRewrite("d-a", NOW);
+    await settle();
+    expect(await card()).toMatchObject({ text: "Салом, МРТ доред?", note: expect.stringContaining("отказался") });
+
+    draft.mockRejectedValueOnce(new Error("429"));
+    await startRewrite("d-a", NOW);
+    await settle();
+    expect(await card()).toMatchObject({ rewriting: false, note: expect.stringContaining("ИИ сейчас не отвечает") });
+  });
+
+  it("does not get stuck on «переписываю» when the database fails", async () => {
+    const store = jest.requireMock("@/lib/reactivation-store");
+    store.listReactivations.mockRejectedValueOnce(new Error("db"));
+    await expect(startRewrite("d-a", NOW)).rejects.toThrow("db");
+    expect(await card()).toMatchObject({ rewriting: false });
+  });
+
+  it("refuses a stale draft straight away", async () => {
+    state.messages.push({ id: "new", leadId: "a", from: "patient", text: "я тут", at: at(60) });
+    await expect(startRewrite("d-a", NOW)).resolves.toMatchObject({ ok: false, status: 409 });
+    expect(draft).not.toHaveBeenCalled();
   });
 });
 
@@ -271,7 +403,7 @@ describe("board and replies", () => {
     const board = await getBoard(NOW);
     expect(board.drafts).toEqual([]);
     expect(board.optedOut).toEqual([{ leadId: "a", name: "Лид a" }]);
-    await expect(generateBatch(NOW)).resolves.toMatchObject({ created: 0 });
+    await expect(generateDrafts(NOW)).resolves.toMatchObject({ created: 0 });
   });
 
   it("notifies once when the lead answers", async () => {

@@ -388,6 +388,17 @@ describe("generateWithFallback: keepGenerationConfig", () => {
     expect(result.text).toBe("{}");
   });
 
+  it("a 400 also drops the thinking setting: a model from GEMINI_MODEL may not know it", async () => {
+    const calls = mockGemini([{ ok: false, status: 400 }, { text: "{}" }]);
+    const { generateWithFallback } = await load();
+    await generateWithFallback(contents, "sys", stubLogger(), {
+      generationConfig: { ...cfg, thinkingConfig: { thinkingLevel: "low" } },
+      keepGenerationConfig: true,
+    });
+    expect(calls[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "low" });
+    expect(calls[1].body.generationConfig.thinkingConfig).toBeUndefined();
+  });
+
   it("an overloaded model (503) moves to the next model with the schema intact", async () => {
     const { calls, result } = await call([{ ok: false, status: 503 }, { text: "{}" }]);
     expect(calls[1].body.generationConfig.responseSchema).toBeDefined();

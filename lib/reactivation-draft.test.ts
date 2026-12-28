@@ -97,4 +97,34 @@ describe("draftReactivation", () => {
     expect(prompt).toContain("20");
     expect(options).toMatchObject({ keepGenerationConfig: true });
   });
+
+  it("keeps the normal thinking level and does not cut a slow model off early", async () => {
+    answer({ action: "skip", reason: "x", language: "ru", message: "" });
+    await run();
+    const options = gen.mock.calls[0][3];
+    // Низкий уровень и короткий предел ухудшают текст: предел уводит на более слабую запасную модель.
+    expect(options.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "medium" });
+    expect(options.timeoutMs).toBeUndefined();
+    expect(options.deadlineMs).toBeUndefined();
+  });
+
+  const write = (message: string) => ({ text: JSON.stringify({ action: "write", reason: "r", language: "tg", message }), model: "m" });
+
+  it("asks once more when the draft has two questions", async () => {
+    gen.mockResolvedValueOnce(write("МРТ кардед? Саволе доред?")).mockResolvedValueOnce(write("МРТ кардед?"));
+    await expect(run()).resolves.toMatchObject({ action: "write", text: "МРТ кардед?" });
+    expect(gen).toHaveBeenCalledTimes(2);
+    expect(gen.mock.calls[1][0][0].parts[0].text).toContain("два вопроса");
+  });
+
+  it("keeps the first draft when the second try is no better or fails", async () => {
+    gen.mockResolvedValueOnce(write("МРТ кардед? Саволе доред?")).mockRejectedValueOnce(new Error("429"));
+    await expect(run()).resolves.toMatchObject({ action: "write", text: "МРТ кардед? Саволе доред?" });
+  });
+
+  it("tells the model which variant the coordinator did not like", async () => {
+    answer({ action: "skip", reason: "x", language: "ru", message: "" });
+    await draftReactivation({ lead, messages: [msg(1, "patient", "салом")], silentDays: 9, attempt: 1, now: NOW, previous: "Старый вариант" });
+    expect(gen.mock.calls[0][0][0].parts[0].text).toContain("Старый вариант");
+  });
 });

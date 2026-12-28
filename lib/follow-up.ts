@@ -8,14 +8,11 @@ const log = createLogger("follow-up");
 
 // Каденция из «Медитур — Гид для координатора» (слайд 13: День 0/1/2–3/5–7/
 // 10–14), адаптирована под автоматическую отправку в WhatsApp вместо звонков
-// координатора. День 0 уходит сразу при переводе лида в «Смета отправлена»
-// (см. sendDay0, вызывается из app/api/leads/[id]/route.ts). Остальные шаги —
-// по крону (см. app/api/cron/follow-up/route.ts), и только пока последним
-// писал не пациент: если пациент уже ответил, дальше ведёт обычный диалог
-// через вебхук, а не эта каденция.
-
-export const DAY0_TEXT =
-  "Здравствуйте! Отправил(а) документы по вашему плану лечения — посмотрите, пожалуйста";
+// координатора. Сообщение «дня 0» при переводе лида в «Смета отправлена» убрано:
+// оно уходило по-русски и утверждало, что документы отправлены. Остальные шаги —
+// по крону (см. app/api/cron/follow-up/route.ts; планировщик не настроен), и только
+// пока последним писал не пациент. Замолчавших возвращает экран «Возврат», где
+// каждое сообщение проверяет человек.
 
 const STEPS: { step: number; afterDays: number; text: string | null }[] = [
   {
@@ -43,19 +40,6 @@ const LAST_MESSAGE_STEP = Math.max(...STEPS.filter((s) => s.text !== null).map((
 
 function daysSince(iso: string): number {
   return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
-}
-
-export async function sendDay0(lead: Lead): Promise<void> {
-  try {
-    await sendWhatsAppText(lead.phone, DAY0_TEXT);
-    await addMessage(lead.id, "ai", DAY0_TEXT);
-    log.info("Day 0 отправлен", { leadId: lead.id });
-  } catch (err) {
-    log.error("не удалось отправить Day 0", {
-      leadId: lead.id,
-      message: err instanceof Error ? err.message : String(err),
-    });
-  }
 }
 
 export type FollowUpResult = "sent" | "escalated" | "skipped";

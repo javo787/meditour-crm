@@ -425,6 +425,8 @@ export async function generateWithFallback(
           });
           const withoutSchema = { ...options.generationConfig };
           delete withoutSchema.responseSchema;
+          // Заодно снимаем настройку «размышления»: модель из GEMINI_MODEL может её не знать.
+          delete withoutSchema.thinkingConfig;
           result = await attempt(model, undefined, undefined, withoutSchema);
         }
       } else if (!result.ok && requestRejected(result) && (options?.tools || options?.generationConfig)) {

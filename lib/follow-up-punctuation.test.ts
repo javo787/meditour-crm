@@ -1,6 +1,6 @@
 import { sendWhatsAppText } from "@/lib/evolution";
 import { getMessages } from "@/lib/db";
-import { runFollowUpCheck, sendDay0 } from "./follow-up";
+import { runFollowUpCheck } from "./follow-up";
 import type { Lead } from "@/lib/types";
 
 jest.mock("@/lib/db", () => ({ addMessage: jest.fn(), getMessages: jest.fn(), updateLead: jest.fn() }));
@@ -15,11 +15,6 @@ describe("автоматические напоминания уходят бе�
   beforeEach(() => {
     jest.clearAllMocks();
     (getMessages as jest.Mock).mockResolvedValue([]);
-  });
-
-  it("день 0", async () => {
-    await sendDay0(lead(0));
-    expect(lastSent()).not.toMatch(/\.$/);
   });
 
   it.each([0, 1, 2])("следующий шаг после %i", async (step) => {
