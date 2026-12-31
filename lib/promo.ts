@@ -2,7 +2,7 @@
 // Дизайн: docs/superpowers/specs/2026-12-29-promo-mode-design.md.
 
 import { EXCLUDED_TAG_RE, PRICE_RE, realMessages } from "@/lib/reactivation";
-import type { DialogLanguage } from "@/lib/humanize";
+import { stripTrailingPeriod, type DialogLanguage } from "@/lib/humanize";
 import type { ChatMessage, Lead } from "@/lib/types";
 
 /** С 29 декабря до конца 31 января по Душанбе. */
@@ -29,11 +29,47 @@ export const BOT_PROMO_TEXTS: Record<PromoLanguage, string> = {
   uzc: "Айтганча, акциямиз бор: 31 январгача даволаниш учун Ҳиндистонга борсангиз, исталган даволанишга 500$ чегирма берамиз",
 };
 
+/** Прямой ответ на вопрос об акции: те же условия без «кстати». */
+export const PROMO_ANSWER_TEXTS: Record<PromoLanguage, string> = {
+  tg: "То 31 январ аксия дорем: агар барои табобат ба Ҳиндустон равед, барои ҳама гуна табобат 500$ тахфиф медиҳем",
+  ru: "У нас акция: если поехать на лечение в Индию до 31 января, даём скидку 500$ на любое лечение",
+  uz: "Aksiyamiz bor: 31-yanvargacha davolanish uchun Hindistonga borsangiz, istalgan davolanishga 500$ chegirma beramiz",
+  uzc: "Акциямиз бор: 31 январгача даволаниш учун Ҳиндистонга борсангиз, исталган даволанишга 500$ чегирма берамиз",
+};
+
+/** Следующий шаг, если кроме условий сказать нечего (вопрос из одобренного текста рассылки). */
+export const PROMO_QUESTIONS: Record<PromoLanguage, string> = {
+  tg: "Мехоҳед, ки нархи табобати шуморо бо тахфиф ҳисоб кунем?",
+  ru: "Хотите, посчитаем стоимость вашего лечения со скидкой?",
+  uz: "Davolanishingiz narxini chegirma bilan hisoblab beraylikmi?",
+  uzc: "Даволанишингиз нархини чегирма билан ҳисоблаб берайликми?",
+};
+
 // «500$» целиком: не часть «1 500$» и не начало «$5000».
 const AMOUNT_500 = /(?<!\d[\s.,]?)500\s*(\$|долл|usd)|\$\s*500(?![\s.,]?\d)/i;
 const OFFER_WORDS = /тахфиф|скидк|чегирма|chegirma|акци|аксия|aksiya/i;
 
 export const mentionsPromo = (text: string) => AMOUNT_500.test(text) && OFFER_WORDS.test(text);
+
+// Речь о скидке. Слово с начала: «реакция» и «фракция выброса» — не про акцию.
+const PROMO_TALK = /(?<!\p{L})(акци(я|и|ю|ей|ям|ями|ях|й)(?!\p{L})|акция|аксия|aksiya|a[kc]tsiya|akciya|скид(?:к|о[кч])|skidk|тахфиф|чегирма|chegirma)/iu;
+
+/** Спрашивает ли о скидке то, что пациент написал после нашего последнего сообщения. */
+function asksAboutPromo(history: ChatMessage[]): boolean {
+  const messages = realMessages(history);
+  for (let i = messages.length - 1; i >= 0 && messages[i].from === "patient"; i--) {
+    // «[документ: …]» — наша пометка, а не слова пациента.
+    if (PROMO_TALK.test((messages[i].transcript?.text ?? messages[i].text).replace(/\[[^\]]*\]/g, " "))) return true;
+  }
+  return false;
+}
+
+/** Убирает из пузыря только предложения о скидке: цена и следующий шаг остаются. */
+function withoutPromoTalk(bubble: string): string {
+  if (!PROMO_TALK.test(bubble)) return bubble;
+  const rest = bubble.split(/(?<=[.!?…])\s+/).filter((sentence) => !PROMO_TALK.test(sentence));
+  return stripTrailingPeriod(rest.join(" "));
+}
 
 /** Говорили ли этому человеку о скидке мы сами: бот, координатор или рассылка из «Возврата». */
 export const toldPromo = (messages: ChatMessage[]) =>
@@ -98,20 +134,27 @@ export function detectLanguage(messages: ChatMessage[]): PromoLanguage {
 }
 
 /**
- * Ответ бота, дополненный акцией, если этому человеку о ней ещё не говорили. Текст добавляет код,
- * а не модель: условия не исказятся и повторов не будет. При передаче координатору не добавляем.
+ * Ответ бота с акцией. Условия всегда добавляет код, а не модель — они не исказятся:
+ * спросили о скидке (или модель сама заговорила о ней) без точных условий — ставим одобренный
+ * ответ; не спрашивали и ещё не говорили — один раз дописываем после ответа.
  */
 export function withPromo(
   bubbles: string[],
   params: { lead?: Lead; history: ChatMessage[]; language?: DialogLanguage; handoff: boolean; now: Date }
 ): string[] {
   const { lead, history, handoff, now } = params;
-  if (!bubbles.length || handoff || !promoActive(now)) return bubbles;
-  if ((lead && !canOffer(lead)) || bubbles.some(mentionsPromo) || toldPromo(history)) return bubbles;
+  if (!promoActive(now) || bubbles.some(mentionsPromo)) return bubbles;
+  const answerNeeded = asksAboutPromo(history) || bubbles.some((b) => PROMO_TALK.test(b));
+  if (!answerNeeded && (!bubbles.length || handoff || (lead && !canOffer(lead)) || toldPromo(history))) return bubbles;
+
   let language: PromoLanguage = params.language ?? detectLanguage(history);
   // Узбекский — тем же письмом, что и сам ответ.
   if (language === "uz" && bubbles.some((b) => /[а-яё]/i.test(b))) language = "uzc";
-  return [...bubbles, BOT_PROMO_TEXTS[language]];
+  if (!answerNeeded) return [...bubbles, BOT_PROMO_TEXTS[language]];
+
+  const rest = bubbles.map(withoutPromoTalk).filter(Boolean);
+  if (rest.length || handoff) return [PROMO_ANSWER_TEXTS[language], ...rest];
+  return [PROMO_ANSWER_TEXTS[language], PROMO_QUESTIONS[language]];
 }
 
 /** Что модель должна знать об акции, чтобы ответить на вопрос о скидке. */

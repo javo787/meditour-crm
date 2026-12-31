@@ -238,6 +238,22 @@ describe("composeDirectReply", () => {
     expect(again).toEqual({ kind: "reply", bubbles: ["Хорошо."] });
   });
 
+  it("на вопрос о скидке отвечает утверждёнными условиями, даже если модель ошиблась", async () => {
+    const { ask } = fakeAsk({ messages: ["Скидок нет."] });
+    const history = [WA_AI, msg("ai", "У нас акция: скидка 500$")];
+
+    const r = await composeDirectReply({
+      history,
+      items: [{ text: "А скидка есть?" }],
+      ctx: CTX,
+      now: new Date("2026-12-31T06:00:00.000Z"),
+      ask,
+    });
+
+    expect(r.kind === "reply" && r.bubbles[0]).toContain("500$");
+    expect(r.kind === "reply" && r.bubbles.join(" ")).not.toContain("Скидок нет");
+  });
+
   it("если ссылка WhatsApp уже была в последних ответах ИИ, строка не добавляется", async () => {
     const { ask } = fakeAsk({ messages: ["Хорошо."] });
 
