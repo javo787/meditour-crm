@@ -524,6 +524,8 @@ export async function askGemini(params: {
   // идёт первой среди подсказок к последнему сообщению пациента, а приглашение
   // на звонок в рабочее окно не добавляется: в Direct зовут в WhatsApp, не на звонок.
   channelHint?: string;
+  // Ещё одна служебная заметка от вызывающего кода (например, об акции, lib/promo.ts).
+  hint?: string;
 }): Promise<{
   // Готовые к отправке WhatsApp-сообщения (пузыри) по порядку. Пусто только
   // если suppressed задан — тогда отправлять нечего и решает координатор.
@@ -600,7 +602,7 @@ export async function askGemini(params: {
   const budgetEndsAt = Date.now() + envMs("GEMINI_REPLY_DEADLINE_MS", REPLY_DEADLINE_MS);
 
   const generate = async (nudge?: string) => {
-    const hints = [params.channelHint, returnHint, windowHint, nudge].filter((h): h is string => Boolean(h));
+    const hints = [params.channelHint, params.hint, returnHint, windowHint, nudge].filter((h): h is string => Boolean(h));
     const { text } = await generateWithFallback(
       hints.length > 0 ? withNudge(contents, hints) : contents,
       MEDITUR_SYSTEM_PROMPT,

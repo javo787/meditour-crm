@@ -1,9 +1,12 @@
 import * as db from "@/lib/db";
+import { BOT_PROMO_TEXTS, PROMO_TEXTS } from "@/lib/promo";
 import { sendWhatsAppText } from "@/lib/evolution";
 import { draftReactivation } from "@/lib/reactivation-draft";
 import {
+  addToPromo,
   dismissForever,
   generateDrafts,
+  preparePromo,
   getBoard,
   handlePatientReply,
   startRewrite,
@@ -413,5 +416,119 @@ describe("board and replies", () => {
     await handlePatientReply(state.leads[0]);
     expect(notifyCoordinator).toHaveBeenCalledTimes(1);
     expect(state.records[0].repliedAt).toBeDefined();
+  });
+});
+
+describe("promo", () => {
+  // Акция идёт с 29 декабря: в этом блоке «сегодня» — 30-е, 14:00 в Душанбе.
+  const NOW = new Date("2026-12-30T09:00:00.000Z");
+  const promos = () => state.records.filter((r) => r.campaign === "promo");
+  const after = new Date("2027-02-01T09:00:00.000Z");
+
+  it("puts the ready text for every lead with an estimate, at once and without the AI", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    addLead("b", { stage: "awaiting_decision" });
+    addLead("c");
+    expect(await preparePromo(NOW)).toEqual({ ok: true, created: 2 });
+    expect(promos().map((r) => [r.leadId, r.status, r.reason])).toEqual([
+      ["a", "draft", "смета отправлена"],
+      ["b", "draft", "ждём решения"],
+    ]);
+    expect(promos()[0]).toMatchObject({ text: PROMO_TEXTS.tg, language: "tg", basedOnMessageAt: daysAgo(20) });
+    expect(draft).not.toHaveBeenCalled();
+  });
+
+  it("replaces the return draft of the lead and does not write twice", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    const old = addDraft("a");
+    expect(await preparePromo(NOW)).toEqual({ ok: true, created: 1 });
+    expect(old.status).toBe("stale");
+    expect(await preparePromo(NOW)).toEqual({ ok: true, created: 0 });
+    expect(promos()).toHaveLength(1);
+  });
+
+  it("writes to a lead once: nothing new after the offer was sent", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    addDraft("a", { status: "sent", sentAt: at(3600), campaign: "promo" });
+    expect(await preparePromo(NOW)).toEqual({ ok: true, created: 0 });
+    expect((await addToPromo("a", NOW)).ok).toBe(false);
+  });
+
+  it("takes the language the AI wrote to this lead before", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    addDraft("a", { status: "stale", language: "ru" });
+    await preparePromo(NOW);
+    expect(promos()[0].text).toBe(PROMO_TEXTS.ru);
+  });
+
+  it("does not use up the daily drafts of «Возврат»", async () => {
+    for (let i = 0; i < 15; i++) addLead(`e${i}`, { stage: "estimate_sent" });
+    await preparePromo(NOW);
+    addLead("c");
+    draft.mockResolvedValue({ action: "write", text: "Салом?", language: "tg", reason: "повод" });
+    expect(await generateDrafts(NOW)).toMatchObject({ created: 1 });
+    expect((await getBoard(NOW)).today.drafts).toBe(1);
+  });
+
+  it("adds any other open lead by hand, but not a closed one", async () => {
+    addLead("c");
+    addLead("x", { stage: "declined" });
+    expect(await addToPromo("c", NOW)).toEqual({ ok: true });
+    expect(promos()[0]).toMatchObject({ leadId: "c", reason: "добавлен вручную" });
+    expect((await addToPromo("c", NOW)).ok).toBe(false);
+    expect((await addToPromo("x", NOW)).ok).toBe(false);
+    expect(promos()).toHaveLength(1);
+  });
+
+  it("shows who is ready and who else can be added", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    addLead("c");
+    expect((await getBoard(NOW)).promo).toEqual({
+      active: true,
+      ready: 1,
+      sent: 0,
+      others: [{ leadId: "c", name: "Лид c", stage: "first_contact" }],
+    });
+    await preparePromo(NOW);
+    const board = await getBoard(NOW);
+    expect(board.drafts[0]).toMatchObject({ campaign: "promo", aiContinues: true });
+    expect(board.promo.ready).toBe(0);
+  });
+
+  it("sends through the usual limits and does not let the AI rewrite it", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    await preparePromo(NOW);
+    const [record] = promos();
+    expect((await startRewrite(record.id, NOW)).ok).toBe(false);
+    expect(await sendReactivation(record.id, { text: record.text, aiContinues: false }, NOW)).toEqual({ ok: true });
+    expect(send).toHaveBeenCalledWith("992900000000", PROMO_TEXTS.tg);
+    expect(state.leads[0].aiPaused).toBe(true);
+    expect((await getBoard(NOW)).promo.sent).toBe(1);
+  });
+
+  it("skips a person who already heard of the offer, from the bot or from the coordinator", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    addLead("c");
+    for (const id of ["a", "c"]) {
+      state.messages.push({ id: `t-${id}`, leadId: id, from: "ai", text: BOT_PROMO_TEXTS.tg, at: daysAgo(19) });
+    }
+    expect(await preparePromo(NOW)).toEqual({ ok: true, created: 0 });
+    expect((await addToPromo("c", NOW)).ok).toBe(false);
+    expect((await getBoard(NOW)).promo).toMatchObject({ ready: 0, others: [] });
+  });
+
+  it("is over after 31 January", async () => {
+    addLead("a", { stage: "estimate_sent" });
+    await preparePromo(NOW);
+    const [record] = promos();
+    expect(await sendReactivation(record.id, { text: record.text, aiContinues: false }, after)).toMatchObject({
+      ok: false,
+      error: "Акция закончилась 31 января",
+    });
+    expect((await preparePromo(after)).ok).toBe(false);
+    const board = await getBoard(after);
+    expect(board.drafts).toEqual([]);
+    expect(board.promo.active).toBe(false);
+    expect(send).not.toHaveBeenCalled();
   });
 });

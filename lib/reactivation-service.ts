@@ -7,6 +7,15 @@ import { sendWhatsAppText } from "@/lib/evolution";
 import { withKeyLock } from "@/lib/keyed-lock";
 import { createLogger } from "@/lib/logger";
 import {
+  detectLanguage,
+  PROMO_TEXTS,
+  promoActive,
+  promoAllowed,
+  promoReason,
+  toldPromo,
+  type PromoLanguage,
+} from "@/lib/promo";
+import {
   assessLead,
   DAILY_AI_CALLS,
   DAILY_LIMIT,
@@ -44,7 +53,8 @@ function localDay(iso: string): string {
 
 function usage(records: Reactivation[], now: Date) {
   const today = localDay(now.toISOString());
-  const made = records.filter((r) => localDay(r.createdAt) === today);
+  // Акция не пишется ИИ, поэтому дневные пределы черновиков и обращений к нему не тратит.
+  const made = records.filter((r) => !r.campaign && localDay(r.createdAt) === today);
   return {
     drafts: made.filter((r) => r.status !== "skipped").length,
     calls: made.length,
@@ -59,12 +69,20 @@ interface Candidate {
   silentDays: number;
 }
 
-async function findCandidates(leads: Lead[], records: Reactivation[], now: Date): Promise<Candidate[]> {
+/** Открытые лиды вместе с переписками. */
+async function openChats(leads: Lead[]) {
   const open = leads.filter(isOpen);
   const messages = await getMessagesByLeadIds(open.map((l) => l.id));
+  return open.map((lead) => ({ lead, all: messages.get(lead.id) ?? [] }));
+}
+
+function findCandidates(
+  open: Awaited<ReturnType<typeof openChats>>,
+  records: Reactivation[],
+  now: Date
+): Candidate[] {
   const candidates: Candidate[] = [];
-  for (const lead of open) {
-    const all = messages.get(lead.id) ?? [];
+  for (const { lead, all } of open) {
     const result = assessLead(
       lead,
       all,
@@ -136,7 +154,7 @@ export async function generateDrafts(now: Date = new Date(), job: Generation = n
       return job;
     }
 
-    for (const { lead, chat, silentDays } of await findCandidates(await getLeads(), records, now)) {
+    for (const { lead, chat, silentDays } of findCandidates(await openChats(await getLeads()), records, now)) {
       if (drafts <= 0 || calls <= 0) break;
       if (job.created + job.skipped > 0) await new Promise((resolve) => setTimeout(resolve, DRAFT_GAP_MS));
       try {
@@ -190,7 +208,75 @@ export function startGeneration(now: Date = new Date()): Generation {
 
 export type SendResult = { ok: true } | { ok: false; status: number; error: string };
 
-const refuse = (status: number, error: string): SendResult => ({ ok: false, status, error });
+type Refusal = Extract<SendResult, { ok: false }>;
+
+const refuse = (status: number, error: string): Refusal => ({ ok: false, status, error });
+
+const PROMO_OVER = "Акция закончилась 31 января";
+
+/** Уже получил акцию или она уходит прямо сейчас. */
+const gotPromo = (records: Reactivation[], leadId: string) =>
+  records.some((r) => r.leadId === leadId && r.campaign === "promo" && (r.sentAt || r.status === "sending"));
+
+const waitingPromo = (records: Reactivation[], leadId: string, lastAt: string) =>
+  records.some(
+    (r) => r.leadId === leadId && r.campaign === "promo" && r.status === "draft" && r.basedOnMessageAt === lastAt
+  );
+
+/** Кладёт лиду готовый текст акции на его языке вместо прежнего черновика. */
+async function insertPromo(records: Reactivation[], lead: Lead, chat: ChatMessage[], reason: string, now: Date) {
+  const own = records.filter((r) => r.leadId === lead.id);
+  for (const record of own.filter((r) => r.status === "draft")) await markStale(record.id);
+  const detected = detectLanguage(chat);
+  // Язык, которым ИИ уже писал этому человеку, надёжнее угадывания по словам.
+  const known = own.reverse().find((r) => r.language)?.language;
+  const language: PromoLanguage = !known || (known === "uz" && detected === "uzc") ? detected : known;
+  await insertReactivation({
+    leadId: lead.id,
+    status: "draft",
+    campaign: "promo",
+    createdAt: now.toISOString(),
+    text: PROMO_TEXTS[language],
+    language: language === "uzc" ? "uz" : language,
+    reason,
+    basedOnMessageAt: chat[chat.length - 1].at,
+  });
+}
+
+/** Готовит сообщения об акции всем получателям сметы, кому ещё не писали. Отправляет их человек. */
+export async function preparePromo(now: Date = new Date()): Promise<{ ok: true; created: number } | Refusal> {
+  if (!promoActive(now)) return refuse(409, PROMO_OVER);
+  return withKeyLock("reactivation-promo", async () => {
+    const [records, leads] = await Promise.all([listReactivations(), getLeads()]);
+    let created = 0;
+    for (const { lead, all } of await openChats(leads)) {
+      const chat = realMessages(all);
+      const reason = promoReason(lead, chat);
+      if (!reason || toldPromo(chat) || gotPromo(records, lead.id)) continue;
+      if (waitingPromo(records, lead.id, chat[chat.length - 1].at)) continue;
+      await insertPromo(records, lead, chat, reason, now);
+      created++;
+    }
+    return { ok: true as const, created };
+  });
+}
+
+/** Добавляет в акцию лида, которого нет в списке получателей сметы. */
+export async function addToPromo(leadId: string, now: Date = new Date()): Promise<SendResult> {
+  if (!promoActive(now)) return refuse(409, PROMO_OVER);
+  return withKeyLock("reactivation-promo", async () => {
+    const lead = await getLead(leadId);
+    if (!lead) return refuse(404, "Лид не найден");
+    const chat = realMessages(await getMessages(leadId));
+    if (!promoAllowed(lead, chat)) return refuse(409, "Этому лиду не пишем: закрыт, исключён или сам не писал");
+    const records = await listReactivations();
+    if (gotPromo(records, leadId)) return refuse(409, "Этот лид уже получил акцию");
+    if (toldPromo(chat)) return refuse(409, "Этому лиду уже говорили об акции");
+    if (waitingPromo(records, leadId, chat[chat.length - 1].at)) return refuse(409, "Он уже в списке акции");
+    await insertPromo(records, lead, chat, "добавлен вручную", now);
+    return { ok: true };
+  });
+}
 
 export async function sendReactivation(
   id: string,
@@ -203,6 +289,7 @@ export async function sendReactivation(
     const record = records.find((r) => r.id === id);
     if (!record) return refuse(404, "Черновик не найден");
     if (record.status !== "draft") return refuse(409, "Это сообщение уже отправлено или устарело");
+    if (record.campaign === "promo" && !promoActive(now)) return refuse(409, PROMO_OVER);
     const lead = await getLead(record.leadId);
     if (!lead) return refuse(404, "Лид не найден");
     if (!isOpen(lead)) return refuse(409, "Лид закрыт или отмечен «не писать»");
@@ -262,6 +349,7 @@ export async function startRewrite(id: string, now: Date = new Date()): Promise<
   const records = await listReactivations();
   const record = records.find((r) => r.id === id);
   if (!record || record.status !== "draft") return refuse(409, "Это сообщение уже отправлено или устарело");
+  if (record.campaign) return refuse(409, "Текст акции меняется через «Исправить»");
   const lead = await getLead(record.leadId);
   if (!lead || !isOpen(lead)) return refuse(409, "Лид закрыт или отмечен «не писать»");
   const chat = realMessages(await getMessages(lead.id));
@@ -328,6 +416,7 @@ export interface BoardDraft {
   text: string;
   reason: string;
   aiContinues: boolean;
+  campaign?: "promo";
   /** ИИ сейчас переписывает этот черновик. */
   rewriting: boolean;
   /** Почему «Переписать» не изменило текст. */
@@ -343,6 +432,14 @@ export interface Board {
   today: { drafts: number; sent: number; limit: number };
   /** Скольким ещё можно подготовить черновик (во время подготовки не считаем). */
   waiting: number;
+  promo: {
+    active: boolean;
+    /** Получатели сметы без черновика; null — идёт подготовка «Возврата», не считаем. */
+    ready: number | null;
+    sent: number;
+    /** Кого можно добавить в акцию вручную. */
+    others: Array<{ leadId: string; name: string; stage: Stage }>;
+  };
   /** Сегодняшняя подготовка черновиков: идёт или чем кончилась. */
   generation: Generation | null;
   window: { open: boolean; startHour: number; endHour: number };
@@ -351,7 +448,8 @@ export interface Board {
 export async function getBoard(now: Date = new Date()): Promise<Board> {
   const [records, leads] = await Promise.all([listReactivations(), getLeads()]);
   const byId = new Map(leads.map((l) => [l.id, l]));
-  const pending = records.filter((r) => r.status === "draft");
+  const active = promoActive(now);
+  const pending = records.filter((r) => r.status === "draft" && (active || !r.campaign));
   const messages = await getMessagesByLeadIds(pending.map((r) => r.leadId));
 
   const drafts: BoardDraft[] = [];
@@ -372,6 +470,7 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
       text: record.text,
       reason: record.reason,
       aiContinues: !lead.aiPaused,
+      campaign: record.campaign,
       rewriting: Boolean(rewrites().get(record.id)?.running),
       note: rewrites().get(record.id)?.note,
       recent: chat.slice(-3).map((m) => ({ from: m.from, text: messageTextForModel(m), at: m.at })),
@@ -389,6 +488,20 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
   const used = usage(records, now);
   const job = store.reactivationGeneration;
   const generation = job && job.day === today ? { ...job } : null;
+  // Пока идёт подготовка, экран обновляется каждые несколько секунд: переписки всех лидов зря не читаем.
+  const open = generation?.running ? null : await openChats(leads);
+
+  let ready = 0;
+  const others: Board["promo"]["others"] = [];
+  if (active) {
+    for (const { lead, all } of open ?? []) {
+      const chat = realMessages(all);
+      if (!promoAllowed(lead, chat) || toldPromo(chat)) continue;
+      if (gotPromo(records, lead.id) || waitingPromo(records, lead.id, chat[chat.length - 1].at)) continue;
+      if (promoReason(lead, chat)) ready++;
+      else others.push({ leadId: lead.id, name: lead.name, stage: lead.stage });
+    }
+  }
 
   return {
     drafts,
@@ -396,8 +509,13 @@ export async function getBoard(now: Date = new Date()): Promise<Board> {
     optedOut: leads.filter((l) => l.reactivationOptOut).map((l) => ({ leadId: l.id, name: l.name })),
     stats: reactivationStats(records, byId),
     today: { drafts: used.drafts, sent: used.sent, limit: DAILY_LIMIT },
-    // Пока идёт подготовка, экран обновляется каждые несколько секунд: переписки всех лидов зря не читаем.
-    waiting: generation?.running ? 0 : (await findCandidates(leads, records, now)).length,
+    waiting: open ? findCandidates(open, records, now).length : 0,
+    promo: {
+      active,
+      ready: open ? ready : null,
+      sent: new Set(records.filter((r) => r.campaign === "promo" && r.sentAt).map((r) => r.leadId)).size,
+      others,
+    },
     generation,
     window: { open: isInCallWindow(now, window), startHour: window.startHour, endHour: window.endHour },
   };

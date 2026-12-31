@@ -2,6 +2,7 @@
 // короче и без markdown, а в конце — мягкое приглашение в WhatsApp. Здесь только чистые помощники
 // и сборка ответа; запись в базу и отправка — в process.ts.
 import { askGemini } from "@/lib/gemini";
+import { promoHint, withPromo } from "@/lib/promo";
 import type { ChatMessage } from "@/lib/types";
 import { detectLanguage, type TextCtx } from "./replies";
 
@@ -108,12 +109,15 @@ export async function composeDirectReply(p: {
     requestId: p.requestId,
     now: p.now,
     channelHint: instagramChannelHint(p.ctx),
+    hint: promoHint(p.now),
   });
 
   if (reply.handoff) return { kind: "handoff" };
   if (reply.suppressed) return { kind: "none", reason: reply.suppressed };
 
-  const bubbles = sanitizeBubbles(reply.messages);
+  const bubbles = sanitizeBubbles(
+    withPromo(reply.messages, { history: p.history, language: reply.language, handoff: reply.handoff, now: p.now })
+  );
   if (bubbles.length === 0) return { kind: "none", reason: "empty" };
 
   if (needsWhatsAppLine(p.history, bubbles)) {

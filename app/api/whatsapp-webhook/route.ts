@@ -17,6 +17,7 @@ import {
 import { MAX_DOCUMENT_BYTES, resolveMimeType } from "@/lib/documents";
 import { fetchMediaBase64, markWhatsAppMessagesRead, sendWhatsAppText, type ReadKey } from "@/lib/evolution";
 import { askGemini } from "@/lib/gemini";
+import { promoHint, withPromo } from "@/lib/promo";
 import { startTranscription, waitForTranscript, resolveVoiceItems, TRANSCRIPTION_TIMEOUT_MS } from "@/lib/transcription";
 import { interBubblePauseMs, readDelayMs, typingDelayMs } from "@/lib/humanize";
 import { createLogger, newRequestId, Logger } from "@/lib/logger";
@@ -658,8 +659,16 @@ async function processBatchInner(batch: ReplyBatch<BatchItem>, log: Logger, requ
       olderHistoryMessages: olderHistory.length,
     });
 
-    const result = await askGemini({ history: olderHistory, items: resolvedItems, requestId });
-    replyMessages = result.messages;
+    const now = new Date();
+    const result = await askGemini({ history: olderHistory, items: resolvedItems, requestId, hint: promoHint(now) });
+    // Акция — один раз на человека: проверяем всю переписку, включая то, что писал координатор.
+    replyMessages = withPromo(result.messages, {
+      lead,
+      history,
+      language: result.language,
+      handoff: result.handoff,
+      now,
+    });
     shouldPause = result.handoff;
     suppressed = result.suppressed;
     log.info("processBatch: Gemini вернул ответ", {

@@ -331,6 +331,16 @@ describe("askGemini: канальная подсказка", () => {
     expect(texts[2]).toContain("после паузы");
   });
 
+  it("hint вызывающего кода уходит с последним сообщением, а не в системный промпт", async () => {
+    const calls = mockGemini([{ text: json(["Салом."], false, "tg") }]);
+    const { askGemini } = await load();
+
+    await askGemini({ history: [], items, now: OUT_OF_WINDOW, hint: "Подсказка об акции" });
+
+    expect(lastTurnTexts(calls[0])).toEqual([items[0].text, "Подсказка об акции"]);
+    expect(JSON.stringify(calls[0].body.systemInstruction)).not.toContain("Подсказка об акции");
+  });
+
   it("в рабочее окно channelHint заменяет подсказку про звонок", async () => {
     const calls = mockGemini([{ text: json(["Салом."], false, "tg") }]);
     const { askGemini } = await load();

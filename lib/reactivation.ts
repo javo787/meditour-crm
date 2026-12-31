@@ -16,7 +16,10 @@ export const WARM_SILENCE_DAYS = 3;
 /** Через сколько дней снова смотреть на лида, которому ИИ не нашёл что написать. */
 export const SKIP_RECHECK_DAYS = 14;
 
-const EXCLUDED_TAG_RE = /личн|партн|тест|не писать|спам/i;
+export const EXCLUDED_TAG_RE = /личн|партн|тест|не писать|спам/i;
+/** Сумма с валютой: «30000$», «40000 сомон». */
+export const PRICE_RE =
+  /(?:[$€₹]|\b(?:usd|eur|inr)\b)\s*\d|\d[\d\s.,]*(?:[$€₹]|\s*(?:usd\b|eur\b|inr\b|долл|доллар|сомон|руб|рупи|сўм|so['ʻ’]?m\b|dollar))/i;
 const DAY_MS = 86_400_000;
 
 const STAGE_ORDER: Stage[] = [

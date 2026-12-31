@@ -225,6 +225,19 @@ describe("composeDirectReply", () => {
     });
   });
 
+  it("во время акции один раз добавляет о ней и передаёт условия модели", async () => {
+    const now = new Date("2026-12-31T06:00:00.000Z");
+    const { ask, mock } = fakeAsk({ messages: ["Хорошо."] });
+
+    const r = await composeDirectReply({ history: [WA_AI], items: ITEMS_RU, ctx: CTX, now, ask });
+    expect(mock.mock.calls[0][0].hint).toContain("500$");
+    expect(r.kind === "reply" && r.bubbles.filter((b) => b.includes("500$"))).toHaveLength(1);
+
+    const told = [WA_AI, msg("ai", "У нас акция: скидка 500$")];
+    const again = await composeDirectReply({ history: told, items: ITEMS_RU, ctx: CTX, now, ask });
+    expect(again).toEqual({ kind: "reply", bubbles: ["Хорошо."] });
+  });
+
   it("если ссылка WhatsApp уже была в последних ответах ИИ, строка не добавляется", async () => {
     const { ask } = fakeAsk({ messages: ["Хорошо."] });
 

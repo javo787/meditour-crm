@@ -1,6 +1,8 @@
 import {
+  addToPromo,
   dismissForever,
   getBoard,
+  preparePromo,
   restoreLead,
   startRewrite,
   sendReactivation,
@@ -15,6 +17,8 @@ jest.mock("@/lib/reactivation-service", () => ({
   sendReactivation: jest.fn(async () => ({ ok: false, status: 429, error: "Подождите 10 с" })),
   dismissForever: jest.fn(),
   restoreLead: jest.fn(),
+  preparePromo: jest.fn(async () => ({ ok: true, created: 3 })),
+  addToPromo: jest.fn(async () => ({ ok: false, status: 409, error: "Нельзя" })),
 }));
 
 const post = (body: unknown) =>
@@ -47,6 +51,15 @@ describe("/api/reactivation", () => {
     await post({ action: "restore", leadId: "l1" });
     expect(dismissForever).toHaveBeenCalledWith("l1");
     expect(restoreLead).toHaveBeenCalledWith("l1");
+  });
+
+  it("prepares the promo and adds a lead to it", async () => {
+    expect(await (await post({ action: "promo" })).json()).toEqual({ ok: true, created: 3 });
+    expect(preparePromo).toHaveBeenCalled();
+    const res = await post({ action: "promoAdd", leadId: "l1" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Нельзя" });
+    expect(addToPromo).toHaveBeenCalledWith("l1");
   });
 
   it("rejects unknown actions and a send without text", async () => {
