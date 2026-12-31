@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 import { Loader2, RotateCcw, Send, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { PROMO_TEXTS, type PromoLanguage } from "@/lib/promo";
 import { SEND_GAP_SECONDS } from "@/lib/reactivation";
 import type { Board, BoardDraft } from "@/lib/reactivation-service";
 import { STAGE_STYLES, stageLabel } from "@/lib/status";
@@ -35,8 +37,18 @@ async function call(body: Record<string, unknown>) {
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : "Нет связи с сервером");
 
-export function ReactivationBoard({ board }: { board: Board }) {
+const PROMO_LANGUAGES: Array<[PromoLanguage, string]> = [
+  ["tg", "Тоҷ"],
+  ["ru", "Рус"],
+  ["uz", "Oʻz"],
+  ["uzc", "Ўз"],
+];
+
+type Mode = "silent" | "promo";
+
+export function ReactivationBoard({ board, initialMode = "silent" }: { board: Board; initialMode?: Mode }) {
   const router = useRouter();
+  const [chosen, setMode] = useState<Mode>(initialMode);
   const [starting, setStarting] = useState(false);
   const [progress, setProgress] = useState("");
   const [cooldown, setCooldown] = useState(0);
@@ -70,7 +82,26 @@ export function ReactivationBoard({ board }: { board: Board }) {
     setStarting(false);
   }
 
-  const { drafts, skipped, optedOut, stats, today, window: hours } = board;
+  const { skipped, optedOut, stats, today, promo, window: hours } = board;
+  const mode: Mode = promo.active ? chosen : "silent";
+  const drafts = board.drafts.filter((d) => Boolean(d.campaign) === (mode === "promo"));
+  const promoCount = board.drafts.filter((d) => d.campaign).length;
+
+  async function preparePromo() {
+    setStarting(true);
+    setProgress("");
+    try {
+      const { created } = await call({ action: "promo" });
+      setProgress(`Добавлено сообщений: ${created}`);
+      router.refresh();
+    } catch (err) {
+      setProgress(errorText(err));
+    }
+    setStarting(false);
+  }
+
+  const promoStatus =
+    progress || `Отправлено по акции: ${promo.sent}. Всего сегодня ${today.sent} из ${today.limit}`;
 
   const status =
     progress ||
@@ -97,15 +128,44 @@ export function ReactivationBoard({ board }: { board: Board }) {
               <Stat label="Ответили" value={stats.replied} />
               <Stat label="Продвинулись" value={stats.advanced} />
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <Button onClick={prepare} disabled={preparing || board.waiting === 0 || today.drafts >= today.limit}>
-                {preparing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                Подготовить черновики
-              </Button>
-              <span className="text-xs text-muted-foreground" role="status">
-                {status}
-              </span>
-            </div>
+            {promo.active && (
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-secondary p-1" role="group" aria-label="Режим">
+                <Tab active={mode === "silent"} onClick={() => (setMode("silent"), setProgress(""))}>
+                  Молчащие ({board.drafts.length - promoCount})
+                </Tab>
+                <Tab active={mode === "promo"} onClick={() => (setMode("promo"), setProgress(""))}>
+                  Акция ({promoCount})
+                </Tab>
+              </div>
+            )}
+
+            {mode === "silent" ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <Button onClick={prepare} disabled={preparing || board.waiting === 0 || today.drafts >= today.limit}>
+                  {preparing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                  Подготовить черновики
+                </Button>
+                <span className="text-xs text-muted-foreground" role="status">
+                  {status}
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <p className="rounded-md border border-primary/30 bg-primary/10 p-3 text-sm">
+                  Скидка 500$ на любое лечение, если поехать лечиться до 31 января. Бот тоже говорит об этом один
+                  раз тем, кто ещё не слышал.
+                </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <Button onClick={preparePromo} disabled={starting || promo.ready === 0}>
+                    {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                    Подготовить сообщения{promo.ready ? ` (${promo.ready})` : ""}
+                  </Button>
+                  <span className="text-xs text-muted-foreground" role="status">
+                    {promoStatus}
+                  </span>
+                </div>
+              </div>
+            )}
             {!hours.open && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
                 Отправка открыта с {hours.startHour}:00 до {hours.endHour}:00 по Душанбе. Черновики можно готовить и
@@ -116,7 +176,9 @@ export function ReactivationBoard({ board }: { board: Board }) {
 
           {drafts.length === 0 && (
             <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-              {preparing
+              {mode === "promo"
+                ? "Сообщений об акции пока нет."
+                : preparing
                 ? "ИИ читает переписки. Первый черновик появится здесь."
                 : board.waiting > 0
                   ? "Черновиков нет. Нажмите «Подготовить черновики»."
@@ -142,14 +204,28 @@ export function ReactivationBoard({ board }: { board: Board }) {
             ))}
           </ul>
 
-          {skipped.length > 0 && (
+          {mode === "promo" && promo.others.length > 0 && (
+            <AddLeads
+              others={promo.others}
+              onAdd={(leadId) =>
+                call({ action: "promoAdd", leadId }).then(
+                  () => {
+                    setProgress("");
+                    router.refresh();
+                  },
+                  (e) => setProgress(errorText(e))
+                )
+              }
+            />
+          )}
+          {mode === "silent" && skipped.length > 0 && (
             <People title={`ИИ не стал писать сегодня (${skipped.length})`}>
               {skipped.map((s) => (
                 <PersonRow key={s.leadId} leadId={s.leadId} name={s.name} note={s.reason} />
               ))}
             </People>
           )}
-          {optedOut.length > 0 && (
+          {mode === "silent" && optedOut.length > 0 && (
             <People title={`Не пишем (${optedOut.length})`}>
               {optedOut.map((p) => (
                 <PersonRow key={p.leadId} leadId={p.leadId} name={p.name}>
@@ -209,6 +285,7 @@ function DraftCard({
           {draft.name}
         </Link>
         <span className={cn("rounded-full px-2 py-0.5 text-xs", STAGE_STYLES[draft.stage])}>{stageLabel(draft.stage)}</span>
+        {draft.campaign && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">Акция</span>}
         <span className="ml-auto text-xs text-muted-foreground">молчит дней: {draft.silentDays}</span>
       </div>
 
@@ -224,6 +301,21 @@ function DraftCard({
         <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} aria-label="Текст сообщения" />
       ) : (
         <p className="whitespace-pre-wrap break-words rounded-md bg-secondary p-3 text-sm">{text}</p>
+      )}
+      {draft.campaign && (
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Язык сообщения">
+          {PROMO_LANGUAGES.map(([language, label]) => (
+            <Button
+              key={language}
+              size="sm"
+              variant={text === PROMO_TEXTS[language] ? "default" : "outline"}
+              aria-pressed={text === PROMO_TEXTS[language]}
+              onClick={() => setText(PROMO_TEXTS[language])}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
       )}
       <p className="text-xs text-muted-foreground">Повод: {draft.reason}</p>
       {draft.note && (
@@ -255,15 +347,17 @@ function DraftCard({
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(!editing)}>
           {editing ? "Готово" : "Исправить"}
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy || draft.rewriting}
-          onClick={() => run({ action: "rewrite", id: draft.id }, onChanged)}
-        >
-          {draft.rewriting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {draft.rewriting ? "Переписываю…" : "Переписать"}
-        </Button>
+        {!draft.campaign && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || draft.rewriting}
+            onClick={() => run({ action: "rewrite", id: draft.id }, onChanged)}
+          >
+            {draft.rewriting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {draft.rewriting ? "Переписываю…" : "Переписать"}
+          </Button>
+        )}
         <Button
           size="sm"
           variant="ghost"
@@ -275,6 +369,49 @@ function DraftCard({
         </Button>
       </div>
     </li>
+  );
+}
+
+function Tab({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn("rounded-md px-3 py-1.5 text-sm font-medium", active ? "bg-card shadow-sm" : "text-muted-foreground")}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Остальные открытые лиды: получил смету с телефона, а в CRM этого не видно. */
+function AddLeads({ others, onAdd }: { others: Board["promo"]["others"]; onAdd: (leadId: string) => Promise<void> }) {
+  const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState("");
+  const found = others.filter((o) => o.name.toLowerCase().includes(query.trim().toLowerCase()));
+
+  return (
+    <People title={`Добавить ещё лидов (${others.length})`}>
+      <li className="pb-2">
+        <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по имени" aria-label="Поиск по имени" />
+      </li>
+      {found.map((o) => (
+        <PersonRow key={o.leadId} leadId={o.leadId} name={o.name} note={stageLabel(o.stage)}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={Boolean(adding)}
+            onClick={() => {
+              setAdding(o.leadId);
+              void onAdd(o.leadId).finally(() => setAdding(""));
+            }}
+          >
+            {adding === o.leadId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Добавить"}
+          </Button>
+        </PersonRow>
+      ))}
+    </People>
   );
 }
 

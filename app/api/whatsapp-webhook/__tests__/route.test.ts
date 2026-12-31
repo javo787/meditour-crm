@@ -134,7 +134,8 @@ const sentTexts = () => mockSend.mock.calls.map((call) => call[1]);
 const askedTexts = (callIndex: number) => (mockAsk.mock.calls[callIndex][0].items as Array<{ text: string }>).map((i) => i.text);
 
 beforeEach(() => {
-  jest.useFakeTimers();
+  // Дата после акции: она не добавляет пузырей в проверки порядка ответов.
+  jest.useFakeTimers({ now: new Date("2027-03-01T06:00:00.000Z") });
   store.messages = [];
   store.aiPaused = false;
   store.nextId = 1;
@@ -311,6 +312,50 @@ describe("вебхук WhatsApp: ответ на сообщение из «Во�
     mockReactivationReply.mockRejectedValue(new Error("база недоступна"));
     mockAsk.mockResolvedValueOnce(reply("Здравствуйте!"));
     await receive("W2", "Вы тут?");
+    await flush(DEBOUNCE_MS);
+    await flush();
+    expect(sentTexts()).toEqual(["Здравствуйте!"]);
+  });
+});
+
+describe("вебхук WhatsApp: акция", () => {
+  beforeEach(() => jest.setSystemTime(new Date("2026-12-31T06:00:00.000Z")));
+
+  const promoSends = () => sentTexts().filter((t) => String(t).includes("500$"));
+
+  it("бот один раз рассказывает об акции после своего ответа", async () => {
+    mockAsk.mockResolvedValueOnce(reply("Здравствуйте!")).mockResolvedValueOnce(reply("Какой диагноз?"));
+    const { receive } = await load();
+
+    await receive("W1", "Добрый день");
+    await flush(DEBOUNCE_MS);
+    await flush(10); // между пузырями есть пауза (здесь нулевая)
+    expect(sentTexts()).toHaveLength(2);
+    expect(sentTexts()[0]).toBe("Здравствуйте!");
+    expect(promoSends()).toHaveLength(1);
+    // Модель знает условия, чтобы ответить на вопрос о скидке.
+    expect(mockAsk.mock.calls[0][0].hint).toContain("500$");
+    expect(store.messages.filter((m) => m.from === "ai")).toHaveLength(2);
+
+    await receive("W2", "Хочу лечиться");
+    await flush(DEBOUNCE_MS);
+    await flush(10);
+    expect(sentTexts()).toHaveLength(3);
+    expect(promoSends()).toHaveLength(1);
+  });
+
+  it("не пишет об акции тому, кому уже сказал координатор", async () => {
+    store.messages.push({
+      id: "c1",
+      leadId: LEAD_ID,
+      from: "coordinator",
+      text: "У нас скидка 500$ до 31 января",
+      at: "2026-12-30T06:00:00.000Z",
+    });
+    mockAsk.mockResolvedValueOnce(reply("Здравствуйте!"));
+    const { receive } = await load();
+
+    await receive("W1", "Добрый день");
     await flush(DEBOUNCE_MS);
     await flush();
     expect(sentTexts()).toEqual(["Здравствуйте!"]);

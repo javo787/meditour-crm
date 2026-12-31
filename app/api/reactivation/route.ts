@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import {
+  addToPromo,
   dismissForever,
   getBoard,
+  preparePromo,
   restoreLead,
   startRewrite,
   sendReactivation,
@@ -19,7 +21,15 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("rewrite"), id: z.string().min(1) }),
   z.object({ action: z.literal("optout"), leadId: z.string().min(1) }),
   z.object({ action: z.literal("restore"), leadId: z.string().min(1) }),
+  z.object({ action: z.literal("promo") }),
+  z.object({ action: z.literal("promoAdd"), leadId: z.string().min(1) }),
 ]);
+
+function answer(result: { ok: true; created?: number } | { ok: false; status: number; error: string }) {
+  return result.ok
+    ? NextResponse.json(result)
+    : NextResponse.json({ error: result.error }, { status: result.status });
+}
 
 export async function GET() {
   return NextResponse.json(await getBoard());
@@ -31,15 +41,12 @@ export async function POST(request: Request) {
   const body = parsed.data;
 
   if (body.action === "generate") return NextResponse.json(startGeneration());
-  if (body.action === "send" || body.action === "rewrite") {
-    const result =
-      body.action === "send"
-        ? await sendReactivation(body.id, { text: body.text, aiContinues: body.aiContinues })
-        : await startRewrite(body.id);
-    return result.ok
-      ? NextResponse.json({ ok: true })
-      : NextResponse.json({ error: result.error }, { status: result.status });
+  if (body.action === "send") {
+    return answer(await sendReactivation(body.id, { text: body.text, aiContinues: body.aiContinues }));
   }
+  if (body.action === "rewrite") return answer(await startRewrite(body.id));
+  if (body.action === "promo") return answer(await preparePromo());
+  if (body.action === "promoAdd") return answer(await addToPromo(body.leadId));
   if (body.action === "optout") await dismissForever(body.leadId);
   else await restoreLead(body.leadId);
   return NextResponse.json({ ok: true });

@@ -4,6 +4,7 @@
 import { generateWithFallback } from "@/lib/gemini";
 import { containsArabicScript, stripTrailingPeriod, type DialogLanguage } from "@/lib/humanize";
 import { createLogger } from "@/lib/logger";
+import { PRICE_RE } from "@/lib/reactivation";
 import { messageTextForModel } from "@/lib/transcripts";
 import { stageLabel } from "@/lib/status";
 import type { ChatMessage, Lead } from "@/lib/types";
@@ -53,9 +54,6 @@ const SCHEMA = {
   required: ["action", "reason", "language", "message"],
   propertyOrdering: ["action", "reason", "language", "message"],
 };
-
-const PRICE_RE =
-  /(?:[$€₹]|\b(?:usd|eur|inr)\b)\s*\d|\d[\d\s.,]*(?:[$€₹]|\s*(?:usd\b|eur\b|inr\b|долл|доллар|сомон|руб|рупи|сўм|so['ʻ’]?m\b|dollar))/i;
 
 /** Причина, по которой текст ИИ нельзя показывать как черновик; null — всё в порядке. */
 export function checkDraftText(text: string): string | null {

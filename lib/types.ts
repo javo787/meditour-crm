@@ -77,6 +77,8 @@ export interface Reactivation {
   repliedAt?: string;
   stageAtSend?: Stage;
   aiContinues?: boolean;
+  /** Текст акции (lib/promo.ts): без ИИ и вне дневного лимита черновиков. */
+  campaign?: "promo";
 }
 
 // Исходы звонка координатора: от них зависят следующий шаг, этап и дата следующего касания.
