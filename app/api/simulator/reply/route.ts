@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { askGemini } from "@/lib/gemini";
 import { createLogger, newRequestId } from "@/lib/logger";
+import { promoHint, withPromo } from "@/lib/promo";
 import type { ChatMessage } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +35,8 @@ const bodySchema = z.object({
 /**
  * Ответ ИИ на реплику «пациента» — тем же кодом (askGemini), что и в боевом
  * режиме, но без записи в БД и без отправки в WhatsApp. История приходит от
- * клиента: на сервере песочница ничего не хранит.
+ * клиента: на сервере песочница ничего не хранит. Акция (lib/promo.ts) — как у
+ * боевого бота: подсказка модели и один пузырь после ответа.
  */
 export async function POST(request: Request) {
   const requestId = newRequestId();
@@ -62,9 +64,16 @@ export async function POST(request: Request) {
       history: chatHistory,
       items: [{ text: message.text, image: message.image }],
       requestId,
+      hint: promoHint(new Date(now)),
+    });
+    const messages = withPromo(result.messages, {
+      history: [...chatHistory, { id: "sim-new", leadId: "simulator", from: "patient", text: message.text, at: now }],
+      language: result.language,
+      handoff: result.handoff,
+      now: new Date(now),
     });
     return NextResponse.json({
-      messages: result.messages,
+      messages,
       handoff: result.handoff,
       language: result.language ?? null,
       suppressed: result.suppressed ?? null,

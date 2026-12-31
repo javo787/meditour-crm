@@ -115,8 +115,21 @@ export async function composeDirectReply(p: {
   if (reply.handoff) return { kind: "handoff" };
   if (reply.suppressed) return { kind: "none", reason: reply.suppressed };
 
+  // Новые сообщения в history ещё не входят, а акции нужно видеть, о чём спросили сейчас.
+  const asked = p.items.map((item, i): ChatMessage => ({
+    id: `new-${i}`,
+    leadId: "instagram",
+    from: "patient",
+    text: item.text,
+    at: p.now.toISOString(),
+  }));
   const bubbles = sanitizeBubbles(
-    withPromo(reply.messages, { history: p.history, language: reply.language, handoff: reply.handoff, now: p.now })
+    withPromo(reply.messages, {
+      history: [...p.history, ...asked],
+      language: reply.language,
+      handoff: reply.handoff,
+      now: p.now,
+    })
   );
   if (bubbles.length === 0) return { kind: "none", reason: "empty" };
 

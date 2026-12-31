@@ -76,6 +76,7 @@ jest.mock("@/lib/transcription", () => ({
 
 // Паузы «как у человека» в тестах не нужны.
 jest.mock("@/lib/humanize", () => ({
+  ...jest.requireActual("@/lib/humanize"),
   readDelayMs: () => 0,
   typingDelayMs: () => 0,
   interBubblePauseMs: () => 0,
@@ -342,6 +343,20 @@ describe("вебхук WhatsApp: акция", () => {
     await flush(10);
     expect(sentTexts()).toHaveLength(3);
     expect(promoSends()).toHaveLength(1);
+  });
+
+  it("на «Акция» пациент получает условия, даже если модель ответила, что акции нет", async () => {
+    mockAsk.mockResolvedValueOnce(reply("Мы акций не проводим"));
+    const { receive } = await load();
+
+    await receive("W1", "Акция");
+    await flush(DEBOUNCE_MS);
+    await flush(10);
+
+    expect(promoSends()).toHaveLength(1);
+    expect(sentTexts()).not.toContain("Мы акций не проводим");
+    expect(sentTexts()).toHaveLength(2); // условия и следующий шаг
+    expect(store.aiPaused).toBe(false);
   });
 
   it("не пишет об акции тому, кому уже сказал координатор", async () => {

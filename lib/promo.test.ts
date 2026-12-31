@@ -2,6 +2,8 @@ import { containsArabicScript, stripTrailingPeriod } from "@/lib/humanize";
 import {
   BOT_PROMO_TEXTS,
   detectLanguage,
+  PROMO_ANSWER_TEXTS,
+  PROMO_QUESTIONS,
   promoActive,
   promoHint,
   promoReason,
@@ -105,7 +107,7 @@ const NOW = new Date("2026-12-31T06:00:00.000Z");
 const AFTER = new Date("2027-02-01T06:00:00.000Z");
 
 describe("toldPromo", () => {
-  it.each(Object.values({ ...PROMO_TEXTS, ...BOT_PROMO_TEXTS }))("recognises our own text «%s»", (text) => {
+  it.each([PROMO_TEXTS, BOT_PROMO_TEXTS, PROMO_ANSWER_TEXTS].flatMap((t) => Object.values(t)))("recognises our own text «%s»", (text) => {
     expect(toldPromo([msg("ai", text)])).toBe(true);
   });
 
@@ -156,6 +158,70 @@ describe("withPromo", () => {
   it.each(Object.entries(BOT_PROMO_TEXTS))("the %s bubble has no question, greeting or trailing period", (_, text) => {
     expect(text).not.toContain("?");
     expect(text).not.toMatch(/салом|здравствуйте|assalom/i);
+    expect(stripTrailingPeriod(text)).toBe(text);
+  });
+});
+
+describe("withPromo: вопрос об акции", () => {
+  const DENIAL_TG = "Мо ягон аксия надорем, чунки нархҳо бевосита аз клиникаҳои Ҳиндустон вобастаанд";
+  const answer = PROMO_ANSWER_TEXTS;
+  const chat = (question: string) => [hello, msg("ai", "Салом"), msg("patient", question)];
+  const base = { lead: lead(), history: chat("Акция"), language: "tg" as const, handoff: false, now: NOW };
+  const ru = { ...base, history: chat("А скидка есть?"), language: "ru" as const };
+
+  it("replaces a denial with the approved terms and a next step", () => {
+    expect(withPromo([DENIAL_TG], base)).toEqual([answer.tg, PROMO_QUESTIONS.tg]);
+  });
+
+  it("drops only the sentence about the discount and keeps the rest of the reply", () => {
+    expect(withPromo(["Скидок у нас нет. Пришлите, пожалуйста, заключения."], ru)).toEqual([
+      answer.ru,
+      "Пришлите, пожалуйста, заключения",
+    ]);
+  });
+
+  it("answers first when the model talked about something else", () => {
+    expect(withPromo(["Пришлите, пожалуйста, заключения"], ru)).toEqual([answer.ru, "Пришлите, пожалуйста, заключения"]);
+  });
+
+  it("leaves a reply that already states the terms", () => {
+    const reply = ["Да, скидка 500$ до 31 января", "Посчитать стоимость со скидкой?"];
+    expect(withPromo(reply, ru)).toEqual(reply);
+  });
+
+  it("corrects talk about a discount that the patient did not name", () => {
+    const history = chat("Можно дешевле?");
+    expect(withPromo(["Насчёт скидки уточню у координатора"], { ...ru, history })).toEqual([
+      answer.ru,
+      PROMO_QUESTIONS.ru,
+    ]);
+  });
+
+  it("answers in a chat that goes to the coordinator, without a question", () => {
+    expect(withPromo(["Скидок нет"], { ...ru, handoff: true })).toEqual([answer.ru]);
+    expect(withPromo(["Подключаю координатора"], { ...ru, handoff: true })).toEqual([answer.ru, "Подключаю координатора"]);
+  });
+
+  it("answers even when the model reply was suppressed as a repeat", () => {
+    expect(withPromo([], ru)).toEqual([answer.ru, PROMO_QUESTIONS.ru]);
+  });
+
+  it("answers only the latest messages, not a question already answered", () => {
+    const history = [msg("patient", "скидка есть?"), msg("ai", answer.ru), msg("patient", "спасибо")];
+    expect(withPromo(["Пожалуйста"], { ...ru, history })).toEqual(["Пожалуйста"]);
+  });
+
+  it("does not take «реакция» or «фракция выброса» for a question about the offer", () => {
+    const history = [msg("ai", answer.ru), msg("patient", "У мамы аллергическая реакция, фракция выброса 30")];
+    expect(withPromo(["Пришлите заключение кардиолога"], { ...ru, history })).toEqual(["Пришлите заключение кардиолога"]);
+  });
+
+  it("changes nothing once the promo is over", () => {
+    expect(withPromo(["Скидок нет"], { ...ru, now: AFTER })).toEqual(["Скидок нет"]);
+  });
+
+  it.each(Object.entries(PROMO_ANSWER_TEXTS))("the %s answer has no question or trailing period", (_, text) => {
+    expect(text).not.toContain("?");
     expect(stripTrailingPeriod(text)).toBe(text);
   });
 });
